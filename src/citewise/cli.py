@@ -4,14 +4,25 @@ import argparse
 import logging
 import shutil
 import sys
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
 import httpx
 import psycopg
 
+from citewise.agent import (
+    AgentService,
+    InvalidDecision,
+    PostgresReviewStore,
+    ReviewAlreadyDecided,
+    ReviewDecision,
+    ReviewNotFound,
+    RunResult,
+)
+from citewise.agent.runtime import build_agent_service
 from citewise.config import get_settings
-from citewise.db import apply_migrations, connect
+from citewise.db import apply_migrations, connect, open_pool
 from citewise.embeddings import get_embedder
 from citewise.ingest import docs as docs_source
 from citewise.ingest.issues import GitHubClient
@@ -101,6 +112,54 @@ def cmd_stats(args: argparse.Namespace) -> None:
         )
 
 
+def _with_agent(job: Callable[[AgentService], None]) -> None:
+    settings = get_settings()
+    with open_pool(settings.require_database_url(), max_size=2) as pool:
+        job(build_agent_service(settings, pool))
+
+
+def _print_result(result: RunResult) -> None:
+    print(f"status: {result.status}   thread: {result.thread_id}")
+    if result.review_reasons:
+        print(f"review reasons: {', '.join(result.review_reasons)}")
+    if result.answer:
+        print(f"\n{result.answer}\n")
+    for citation in result.citations:
+        print(f"[{citation['number']}] {citation['heading'] or citation['title']}")
+        print(f"    {citation['url']}")
+    tokens = sum(row["input_tokens"] + row["output_tokens"] for row in result.usage)
+    print(f"\nmodel calls: {len(result.usage)}, tokens: {tokens}")
+
+
+def cmd_ask(args: argparse.Namespace) -> None:
+    _with_agent(lambda agent: _print_result(agent.ask(args.question)))
+
+
+def cmd_reviews(args: argparse.Namespace) -> None:
+    # Listing reads only the queue table, so it needs no model keys.
+    with open_pool(get_settings().require_database_url(), max_size=1) as pool:
+        records = PostgresReviewStore(pool).list(args.status, args.limit)
+    if not records:
+        print(f"no {args.status} reviews")
+    for record in records:
+        print(f"{record.thread_id}  {record.created_at:%Y-%m-%d %H:%M}  {record.question}")
+        print(f"    reasons: {', '.join(record.reasons) or '-'}")
+
+
+def cmd_review(args: argparse.Namespace) -> None:
+    decision = ReviewDecision(
+        action=args.action, answer=args.answer, note=args.note, reviewer=args.reviewer
+    )
+
+    def apply(agent: AgentService) -> None:
+        try:
+            _print_result(agent.decide(args.thread_id, decision))
+        except (ReviewNotFound, ReviewAlreadyDecided, InvalidDecision) as error:
+            raise RuntimeError(f"{type(error).__name__}: {error}") from error
+
+    _with_agent(apply)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="citewise", description=__doc__)
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -132,6 +191,25 @@ def build_parser() -> argparse.ArgumentParser:
     search.set_defaults(func=cmd_search)
 
     commands.add_parser("stats", help="count documents and chunks").set_defaults(func=cmd_stats)
+
+    ask = commands.add_parser("ask", help="ask the agent a question")
+    ask.add_argument("question")
+    ask.set_defaults(func=cmd_ask)
+
+    reviews = commands.add_parser("reviews", help="list the human review queue")
+    reviews.add_argument(
+        "--status", default="pending", choices=["pending", "approved", "edited", "rejected"]
+    )
+    reviews.add_argument("--limit", type=int, default=20)
+    reviews.set_defaults(func=cmd_reviews)
+
+    review = commands.add_parser("review", help="approve, edit or reject a paused answer")
+    review.add_argument("thread_id")
+    review.add_argument("action", choices=["approve", "edit", "reject"])
+    review.add_argument("--answer", help="the corrected answer (required for edit)")
+    review.add_argument("--note", help="why, for the audit trail")
+    review.add_argument("--reviewer")
+    review.set_defaults(func=cmd_review)
     return parser
 
 
@@ -143,7 +221,7 @@ def main(argv: list[str] | None = None) -> None:
     logging.getLogger("httpx").setLevel(logging.DEBUG if args.verbose else logging.WARNING)
     try:
         args.func(args)
-    except (RuntimeError, httpx.HTTPError, psycopg.OperationalError) as error:
+    except (RuntimeError, ValueError, httpx.HTTPError, psycopg.OperationalError) as error:
         sys.exit(f"error: {error}")
 
 

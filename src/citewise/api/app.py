@@ -1,28 +1,57 @@
 """The Citewise HTTP service.
 
-Week 1 ships liveness and readiness checks plus a retrieval endpoint for
-inspecting search results. The LangGraph agent mounts here in week 2.
+Health checks, a retrieval endpoint for inspecting search results, and the
+agent: ask a question, then (for answers the agent wasn't sure of) list the
+review queue and approve, edit or reject a paused answer.
 """
 
+import logging
+import secrets
+import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from citewise import __version__
+from citewise.agent import (
+    AgentService,
+    InvalidDecision,
+    ReviewAlreadyDecided,
+    ReviewDecision,
+    ReviewNotFound,
+    ReviewRecord,
+    RunResult,
+)
+from citewise.agent.runtime import build_agent_service
 from citewise.config import Settings, get_settings
-from citewise.db import connect
+from citewise.db import connect, open_pool
 from citewise.embeddings import get_embedder
+from citewise.models import ModelOutputError
 from citewise.retrieval import hybrid_search
 
+log = logging.getLogger(__name__)
+
 SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    yield
+    pool = getattr(app.state, "pool", None)
+    if pool is not None:
+        pool.close()
+
 
 app = FastAPI(
     title="Citewise",
     version=__version__,
     summary="Cited, evaluated answers to FastAPI questions from the docs and closed issues.",
+    lifespan=lifespan,
 )
 
 
@@ -124,3 +153,189 @@ def search(request: SearchRequest, settings: SettingsDep) -> SearchResponse:
             for hit in hits
         ],
     )
+
+
+# Agent --------------------------------------------------------------------------
+
+_agent_lock = threading.Lock()
+
+
+def get_agent_service(request: Request, settings: SettingsDep) -> AgentService:
+    """The agent, built on first use and shared for the life of the process."""
+    state = request.app.state
+    service = getattr(state, "agent_service", None)
+    if service is not None:
+        return service
+    if not settings.database_url:
+        raise HTTPException(status_code=503, detail="DATABASE_URL not set")
+    with _agent_lock:
+        if getattr(state, "agent_service", None) is None:
+            pool = open_pool(settings.database_url)
+            try:
+                state.agent_service = build_agent_service(settings, pool)
+            except RuntimeError as error:  # a missing API key, for example
+                pool.close()
+                raise HTTPException(status_code=503, detail=str(error)) from error
+            state.pool = pool
+    return state.agent_service
+
+
+AgentDep = Annotated[AgentService, Depends(get_agent_service)]
+
+
+def require_reviewer(
+    settings: SettingsDep, authorization: Annotated[str | None, Header()] = None
+) -> None:
+    """Protect the review endpoints with a bearer token when REVIEW_API_TOKEN is set.
+
+    Without a token configured they are open, which suits local development only.
+    """
+    expected = settings.review_api_token
+    if expected is None:
+        return
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not secrets.compare_digest(
+        token.encode(), expected.get_secret_value().encode()
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="a valid reviewer token is required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=3, max_length=2000)
+
+
+class AnswerCitation(BaseModel):
+    number: int
+    source: str
+    title: str
+    heading: str
+    url: str
+
+
+class AskResponse(BaseModel):
+    thread_id: str
+    status: Literal["answered", "approved", "edited", "rejected", "declined", "pending_review"]
+    answer: str | None = Field(description="Empty while the answer waits for a reviewer.")
+    citations: list[AnswerCitation]
+    review_reasons: list[str]
+    usage: list[dict]
+
+    @classmethod
+    def from_result(cls, result: RunResult) -> "AskResponse":
+        return cls(**vars(result))
+
+
+class ReviewSummary(BaseModel):
+    thread_id: str
+    question: str
+    reasons: list[str]
+    status: str
+    draft: str
+    created_at: str
+    decided_at: str | None
+
+    @classmethod
+    def from_record(cls, record: ReviewRecord) -> "ReviewSummary":
+        return cls(
+            thread_id=record.thread_id,
+            question=record.question,
+            reasons=record.reasons,
+            status=record.status,
+            draft=record.request.get("draft", ""),
+            created_at=record.created_at.isoformat(),
+            decided_at=record.decided_at.isoformat() if record.decided_at else None,
+        )
+
+
+class ReviewDetail(ReviewSummary):
+    citations: list[AnswerCitation]
+    passages: list[dict]
+    check: dict
+    decision: dict | None
+
+    @classmethod
+    def from_record(cls, record: ReviewRecord) -> "ReviewDetail":
+        return cls(
+            **ReviewSummary.from_record(record).model_dump(),
+            citations=record.request.get("citations", []),
+            passages=record.request.get("passages", []),
+            check=record.request.get("check", {}),
+            decision=record.decision,
+        )
+
+
+@app.post("/v1/ask", response_model=AskResponse, tags=["agent"])
+def ask(request: AskRequest, agent: AgentDep) -> AskResponse:
+    """Answer a question with citations, or hold the answer for human review."""
+    try:
+        result = agent.ask(request.question)
+    except ModelOutputError as error:
+        log.warning("model output unusable: %s", error)
+        raise HTTPException(
+            status_code=502, detail="the model returned an unusable reply"
+        ) from error
+    return AskResponse.from_result(result)
+
+
+@app.get("/v1/ask/{thread_id}", response_model=AskResponse, tags=["agent"])
+def get_answer(thread_id: str, agent: AgentDep) -> AskResponse:
+    """Poll a run: the final answer once a reviewer has decided, or still pending."""
+    result = agent.get(thread_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="no such run")
+    return AskResponse.from_result(result)
+
+
+ReviewerDep = Depends(require_reviewer)
+
+
+@app.get(
+    "/v1/reviews",
+    response_model=list[ReviewSummary],
+    tags=["review"],
+    dependencies=[ReviewerDep],
+)
+def list_reviews(
+    agent: AgentDep,
+    status: Literal["pending", "approved", "edited", "rejected"] = "pending",
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> list[ReviewSummary]:
+    """The review queue, oldest first for pending runs, newest first for decided ones."""
+    return [ReviewSummary.from_record(record) for record in agent.reviews.list(status, limit)]
+
+
+@app.get(
+    "/v1/reviews/{thread_id}",
+    response_model=ReviewDetail,
+    tags=["review"],
+    dependencies=[ReviewerDep],
+)
+def get_review(thread_id: str, agent: AgentDep) -> ReviewDetail:
+    """Everything a reviewer needs: the draft, its citations, the passages and the self-check."""
+    record = agent.reviews.get(thread_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="no such review")
+    return ReviewDetail.from_record(record)
+
+
+@app.post(
+    "/v1/reviews/{thread_id}/decision",
+    response_model=AskResponse,
+    tags=["review"],
+    dependencies=[ReviewerDep],
+)
+def decide_review(thread_id: str, decision: ReviewDecision, agent: AgentDep) -> AskResponse:
+    """Approve, edit or reject a paused answer. The run resumes and returns its final answer."""
+    try:
+        result = agent.decide(thread_id, decision)
+    except ReviewNotFound as error:
+        raise HTTPException(status_code=404, detail="no such review") from error
+    except ReviewAlreadyDecided as error:
+        raise HTTPException(status_code=409, detail="this review was already decided") from error
+    except InvalidDecision as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return AskResponse.from_result(result)

@@ -5,8 +5,8 @@ issues are full of exact identifiers (``Depends``, ``422``, ``BackgroundTasks``)
 that keyword search matches and embeddings blur. Reciprocal rank fusion merges
 the two ranked lists without having to calibrate their scores against each other.
 
-A cross-encoder reranker over the fused list is the next step (week 2); the
-recall baseline from this module is what it has to beat.
+A cross-encoder reranker over the fused list comes after the week 3 baseline,
+so its gain is measured against the recall this module achieves on its own.
 """
 
 from dataclasses import dataclass

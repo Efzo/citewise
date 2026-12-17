@@ -8,7 +8,18 @@ from citewise.db import apply_migrations, connect
 FIXTURES = Path(__file__).parent / "fixtures"
 TEST_DATABASE_URL = os.environ.get("CITEWISE_TEST_DATABASE_URL")
 
-_TABLES = ("chunks", "issues", "documents", "schema_migrations")
+_TABLES = (
+    "review_queue",
+    "chunks",
+    "issues",
+    "documents",
+    "schema_migrations",
+    # LangGraph's checkpointer tables, recreated by its setup() during migrations
+    "checkpoint_writes",
+    "checkpoint_blobs",
+    "checkpoints",
+    "checkpoint_migrations",
+)
 
 
 @pytest.fixture

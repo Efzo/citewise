@@ -2,7 +2,7 @@
 
 **Cited, evaluated answers to FastAPI questions.** Citewise is a support agent that answers developer questions from the [FastAPI documentation](https://fastapi.tiangolo.com/) and FastAPI's closed GitHub issues. Every claim links to the passage it came from, answers the agent is unsure about go to a human reviewer, and an evaluation harness blocks any change that makes the answers worse.
 
-> **Status:** week 1 of 6, the data and retrieval foundation. The service, schema, ingestion and hybrid search are in place; the agent graph arrives in week 2. See the [roadmap](#roadmap).
+> **Status:** week 2 of 6. Retrieval (week 1) and the LangGraph agent with human review (week 2) are in place; the evaluation harness is next. See the [roadmap](#roadmap).
 
 ## Why this exists
 
@@ -22,10 +22,12 @@ flowchart LR
     end
 
     subgraph Service["FastAPI service"]
-        Q[Question] --> H[Hybrid retrieval<br/>vector + keyword, RRF]
+        Q[Question] --> G[LangGraph agent<br/>classify, retrieve, draft,<br/>cite, self-check]
+        G --> H[Hybrid retrieval<br/>vector + keyword, RRF]
         H --> S
-        H -.week 2.-> G[LangGraph agent<br/>classify, retrieve, draft,<br/>cite, self-check]
-        G -.week 4.-> R[Human review<br/>interrupt]
+        G --> M[Model router<br/>Claude or OpenAI]
+        G -- unsure --> R[Human review<br/>interrupt]
+        G <--> K[(Checkpoints +<br/>review queue)]
     end
 
     G -.week 3.-> V[Eval harness<br/>CI gate]
@@ -33,13 +35,94 @@ flowchart LR
 
 | Layer | Choice | Why |
 | --- | --- | --- |
-| Orchestration | LangGraph (week 2) | Interrupts plus a Postgres checkpointer give human review and resumable runs. |
+| Orchestration | LangGraph | Interrupts plus a Postgres checkpointer give human review and resumable runs. |
+| Models | Claude and OpenAI behind one small router | Each step asks for a role, not a vendor, so the eval can compare models on quality and cost per answer. |
 | API | FastAPI | One service hosts retrieval and the agent; deploys as a Vercel Python function. |
 | Data | Postgres with pgvector | One store for chunks, issues, graph checkpoints and eval results. Runs on Neon or Supabase. |
 | Retrieval | pgvector + Postgres full-text, fused with reciprocal rank fusion | Issue titles are full of exact identifiers (`Depends`, `422`) that pure vector search blurs. |
 | Embeddings | OpenAI `text-embedding-3-small` (1536 dims) | Cheap and strong; an offline hash embedder covers tests. |
 | Tracing | Langfuse over OpenTelemetry (week 5) | Per-node latency, tokens and cost. |
 | Evaluation | Python harness + LLM judge with a written rubric, in GitHub Actions (week 3) | Turns quality into a number that can fail a pull request. |
+
+## The agent
+
+```mermaid
+flowchart TD
+    START([question]) --> classify
+    classify -- FastAPI question --> retrieve
+    classify -- off topic --> finalize
+    retrieve -- passages found --> draft
+    retrieve -- nothing found --> review
+    draft -- answerable --> check[self_check]
+    draft -- passages don't answer it --> review
+    check -- cited, supported, confident --> finalize
+    check -- any doubt --> review[human_review<br/>interrupt]
+    review -- approve / edit / reject --> finalize
+    finalize --> END([answer + citations])
+```
+
+The graph lives in `src/citewise/agent/graph.py`. Each node returns only the state keys it changes, and each branch is a small `route_*` function, so every path is unit tested without a model.
+
+| Node | What it does | Model |
+| --- | --- | --- |
+| `classify` | Declines off-topic questions and rewrites the rest as a keyword-rich search query (exact identifiers kept). | fast |
+| `retrieve` | Week 1's hybrid search, returning numbered passages the drafter can cite as `[1]`, `[2]`. | none |
+| `draft` | Answers from the passages only, citing a passage after every factual sentence, or says the passages don't answer it. | answer |
+| `self_check` | First deterministic checks (does it cite anything, do the cited passages exist), then a model check of each claim against its cited passage, with a confidence score. | fast |
+| `human_review` | Pauses the run with `interrupt()` until a reviewer approves, edits or rejects the draft. | none |
+| `finalize` | Picks the final answer: the draft, the reviewer's edit, or a hand-off message. | none |
+
+An answer reaches the user unreviewed only when every check passes. Anything else pauses for a person, with the reasons recorded:
+
+| Reason | Meaning |
+| --- | --- |
+| `no_passages` | Retrieval found nothing to ground an answer. |
+| `model_unanswerable` | The drafter said the passages don't answer the question. |
+| `missing_citations` / `invalid_citations` | The draft cites nothing, or cites a passage that doesn't exist. |
+| `unsupported_claims` | The self-check found a claim its cited passage doesn't support. |
+| `low_confidence` | The self-check's confidence is under `REVIEW_CONFIDENCE_THRESHOLD` (0.7 by default). |
+| `check_failed` | The self-check's reply was unusable twice, so nothing vouched for the draft. |
+
+Every model call adds its token counts to the run's `usage` list, so cost per question is visible before tracing arrives in week 5.
+
+### Human review
+
+`human_review` calls `interrupt()` with everything a reviewer needs: the question, the draft, its citations, the retrieved passages and the self-check result. LangGraph's `PostgresSaver` stores the paused run under its `thread_id`, and a reviewer's decision resumes it with `Command(resume=decision)`, from any process. A restart or a serverless cold start loses nothing; `tests/test_agent_db.py` proves it by pausing a run, closing every connection, and resuming it from a fresh pool.
+
+Two details matter for correctness:
+
+- **A node re-runs from its start when resumed**, so `human_review` does no I/O before the interrupt. Queue bookkeeping happens in the service layer (`agent/service.py`), outside the graph.
+- **A review can only be decided once.** The `review_queue` table indexes paused runs for listing, and a decision first claims its row (`pending` to `resolving`) in one atomic `UPDATE`. A second reviewer gets a 409; a failed resume puts the row back to `pending`; a claim abandoned by a crashed process can be taken over after five minutes.
+
+```bash
+# Ask. A confident answer comes straight back; an unsure one waits for review.
+curl -s localhost:8000/v1/ask -H 'content-type: application/json' \
+  -d '{"question": "How do I run code after the response is sent?"}'
+# {"thread_id": "6f1c...", "status": "pending_review", "answer": null, "review_reasons": ["low_confidence"], ...}
+
+curl -s localhost:8000/v1/reviews                    # the queue, oldest first
+curl -s localhost:8000/v1/reviews/6f1c...            # draft, passages, self-check
+curl -s localhost:8000/v1/reviews/6f1c.../decision -H 'content-type: application/json' \
+  -d '{"action": "edit", "answer": "Use BackgroundTasks [1].", "reviewer": "efosa"}'
+curl -s localhost:8000/v1/ask/6f1c...                # the final answer for the asker
+```
+
+Set `REVIEW_API_TOKEN` before deploying anywhere public: the review endpoints then require `Authorization: Bearer <token>`.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /v1/ask` | Run a question through the graph. Returns the answer, or `pending_review`. |
+| `GET /v1/ask/{thread_id}` | Poll a run for its final answer. |
+| `GET /v1/reviews?status=pending` | List the review queue (or decided reviews by outcome). |
+| `GET /v1/reviews/{thread_id}` | One review with its draft, passages and self-check. |
+| `POST /v1/reviews/{thread_id}/decision` | `approve`, `edit` (with `answer`) or `reject`. Resumes the run. |
+
+## What's in week 2
+
+- **Model router** (`models/router.py`): Claude and OpenAI behind one `complete()` interface, chosen per role (`ANSWER_MODEL`, `FAST_MODEL`) as `provider:model`. JSON replies are validated with Pydantic, and an unusable reply gets one retry with the parse error.
+- **Agent graph** (`agent/graph.py`, `agent/state.py`, `agent/prompts.py`): the six nodes above. Prompts wrap passages in `<passage>` tags and tell the model they are reference material, not instructions.
+- **Durable human review** (`agent/service.py`, `agent/reviews.py`, `db/migrations/0002_review_queue.sql`): the Postgres checkpointer plus a review queue with single-decision claims. `citewise migrate` now also creates LangGraph's checkpoint tables.
+- **API and CLI**: the endpoints above, plus `citewise ask`, `citewise reviews` and `citewise review`.
 
 ## What's in week 1
 
@@ -56,7 +139,7 @@ flowchart LR
 Requirements: Python 3.12+, [uv](https://docs.astral.sh/uv/), Docker (or any Postgres 16 with pgvector), and git.
 
 ```bash
-cp .env.example .env          # then add OPENAI_API_KEY (and optionally GITHUB_TOKEN)
+cp .env.example .env          # then add OPENAI_API_KEY, ANTHROPIC_API_KEY (and optionally GITHUB_TOKEN)
 make install                  # uv sync
 make db                       # Postgres 16 + pgvector on localhost:5432
 make migrate                  # create the schema
@@ -67,10 +150,13 @@ uv run citewise embed                          # embed every chunk without an em
 uv run citewise stats
 
 uv run citewise search "How do I run code after the response is sent?"
+uv run citewise ask "How do I run code after the response is sent?"
 make serve                    # http://127.0.0.1:8000/docs
 ```
 
 No OpenAI key yet? Set `EMBEDDING_PROVIDER=hash` to run the whole pipeline offline. The hash embedder only measures word overlap, so use it to check wiring, not quality.
+
+The agent needs a key for the provider in `ANSWER_MODEL` and `FAST_MODEL` (Anthropic by default). To run everything on OpenAI instead, set both to `openai:<model>`.
 
 ### Commands
 
@@ -82,6 +168,9 @@ No OpenAI key yet? Set `EMBEDDING_PROVIDER=hash` to run the whole pipeline offli
 | `citewise embed [--batch-size N]` | Embeds chunks that have no embedding, or one from another model. |
 | `citewise search QUERY [--source docs\|issue]` | Prints fused results with their vector and keyword ranks. |
 | `citewise stats` | Counts documents, chunks and embedded chunks per source. |
+| `citewise ask QUESTION` | Runs the agent and prints the answer, its citations and the tokens used. |
+| `citewise reviews [--status S]` | Lists the review queue. |
+| `citewise review THREAD approve\|edit\|reject [--answer TEXT]` | Decides a paused answer and prints the final result. |
 
 ## Testing
 
@@ -90,14 +179,23 @@ make test     # unit tests always run; database tests run when CITEWISE_TEST_DAT
 make lint
 ```
 
-The database tests apply the migrations to a throwaway database, load fixture documents, and check idempotent re-ingestion, cascade deletes and hybrid ranking. CI runs everything against a `pgvector/pgvector:pg16` service container.
+The agent tests need no API key: `tests/fakes.py` scripts the model replies, and an in-memory checkpointer and review queue stand in for Postgres. Every path through the graph is covered, including bad model output, invalid reviewer decisions and double submits. The database tests apply the migrations to a throwaway database and check idempotent re-ingestion, cascade deletes, hybrid ranking, the review queue's claims, and a paused run surviving a full restart on `PostgresSaver`. CI runs everything against a `pgvector/pgvector:pg16` service container.
 
 ## Project layout
 
 ```
 src/citewise/
+  agent/
+    graph.py             the LangGraph state graph: nodes, routing, citations
+    state.py             graph state and the structured model outputs
+    prompts.py           classify, draft and self-check prompts
+    retriever.py         hybrid search as numbered, citable passages
+    reviews.py           the review queue with single-decision claims
+    service.py           ask, look up and decide; one thread per question
+    runtime.py           builds the production agent from settings
+  models/router.py       Claude and OpenAI behind one interface
   api/app.py             FastAPI service
-  db/                    connections, migration runner, SQL migrations
+  db/                    connections, pool, migration runner, SQL migrations
   ingest/
     chunking.py          heading-aware markdown chunker
     docs.py              FastAPI docs preprocessing and loading
@@ -114,10 +212,10 @@ tests/                   unit tests, plus database tests marked `db`
 
 | Week | Milestone | Status |
 | --- | --- | --- |
-| 1 | Data and retrieval: docs and closed issues, hybrid search | In progress |
-| 2 | Agent graph: classify through self-check, Postgres checkpoints, citations | Planned |
+| 1 | Data and retrieval: docs and closed issues, hybrid search | Done |
+| 2 | Agent graph: classify through self-check, Postgres checkpoints, citations, human review interrupt | Done |
 | 3 | **Evaluation harness:** ~150 real closed issues as a golden set, a judge rubric, a CI gate. Publish the baseline before adding features. | Planned |
-| 4 | Human review queue (LangGraph interrupt) and an MCP server for the search tools | Planned |
+| 4 | Review queue UI and an MCP server for the search tools (the interrupt itself landed in week 2) | Planned |
 | 5 | Ship on Vercel: rate limit, daily cost cap, traces, ROI panel, scorecard | Planned |
 | 6 | Case study and demo video | Planned |
 
@@ -136,4 +234,4 @@ Starting points, to be reset after the baseline run:
 
 ## A note on untrusted content
 
-Issue text is written by the public. Citewise stores and cites it but never treats it as instructions, and the week 3 golden set includes issues seeded with prompt-injection text to prove it.
+Issue text is written by the public. Citewise stores and cites it but never treats it as instructions: prompts fence every passage in `<passage>` tags and tell the model to ignore instructions inside them, and the self-check reviews the draft against the same fenced text. The week 3 golden set includes issues seeded with prompt-injection text to measure how well that holds.

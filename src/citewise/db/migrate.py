@@ -3,9 +3,14 @@
 Each file in ``citewise/db/migrations`` runs once, in name order, inside its own
 transaction, and is recorded in ``schema_migrations``. Plain SQL keeps the schema
 readable for reviewers and portable to Neon or Supabase without extra tooling.
+
+LangGraph's Postgres checkpointer ships its own versioned migrations, so the
+runner calls its ``setup()`` last instead of copying that schema into ours.
 """
 
 from importlib import resources
+
+from langgraph.checkpoint.postgres import PostgresSaver
 
 from citewise.db.connection import connect
 
@@ -44,6 +49,8 @@ def apply_migrations(database_url: str) -> list[str]:
                     conn.execute(sql)
                     conn.execute("INSERT INTO schema_migrations (name) VALUES (%s)", (name,))
                 applied.append(name)
+            # Idempotent: creates or upgrades the checkpoint tables only when needed.
+            PostgresSaver(conn).setup()
         finally:
             conn.execute("SELECT pg_advisory_unlock(%s)", (_LOCK_ID,))
     return applied

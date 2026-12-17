@@ -20,6 +20,20 @@ class Settings(BaseSettings):
     embedding_model: str = "text-embedding-3-small"
     openai_api_key: SecretStr | None = None
 
+    # Chat models for the agent, written as "provider:model". "answer" drafts the
+    # cited answer; "fast" classifies the question and runs the self-check.
+    answer_model: str = "anthropic:claude-sonnet-5-5"
+    fast_model: str = "anthropic:claude-haiku-5-5"
+    anthropic_api_key: SecretStr | None = None
+    model_timeout_seconds: float = 60.0
+
+    # Agent behaviour.
+    retrieval_top_k: int = 6
+    # A self-checked answer below this confidence goes to a human reviewer.
+    review_confidence_threshold: float = 0.7
+    # When set, the review endpoints require "Authorization: Bearer <token>".
+    review_api_token: SecretStr | None = None
+
     github_token: SecretStr | None = None
     fastapi_repo: str = "fastapi/fastapi"
     docs_base_url: str = "https://fastapi.tiangolo.com/"
