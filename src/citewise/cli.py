@@ -1,0 +1,151 @@
+"""Command line entry point: ``citewise <command>``."""
+
+import argparse
+import logging
+import shutil
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+import psycopg
+
+from citewise.config import get_settings
+from citewise.db import apply_migrations, connect
+from citewise.embeddings import get_embedder
+from citewise.ingest import docs as docs_source
+from citewise.ingest.issues import GitHubClient
+from citewise.ingest.pipeline import embed_pending, ingest_docs, ingest_issues
+from citewise.retrieval import hybrid_search
+
+
+def cmd_migrate(args: argparse.Namespace) -> None:
+    applied = apply_migrations(get_settings().require_database_url())
+    print(f"applied: {', '.join(applied)}" if applied else "database is up to date")
+
+
+def cmd_ingest_docs(args: argparse.Namespace) -> None:
+    settings = get_settings()
+    cleanup = None
+    if args.path:
+        repo_root, commit = Path(args.path), None
+    else:
+        print(f"cloning docs from {settings.fastapi_repo}@{args.ref} ...")
+        repo_root, commit = docs_source.checkout_docs(settings.fastapi_repo, args.ref)
+        cleanup = repo_root
+    try:
+        with connect(settings.require_database_url()) as conn:
+            report = ingest_docs(
+                conn, repo_root, commit=commit, lang=args.lang, base_url=settings.docs_base_url
+            )
+        print(f"docs: {report}")
+    finally:
+        if cleanup:
+            shutil.rmtree(cleanup, ignore_errors=True)
+
+
+def cmd_ingest_issues(args: argparse.Namespace) -> None:
+    settings = get_settings()
+    token = settings.github_token.get_secret_value() if settings.github_token else None
+    since = datetime.fromisoformat(args.since) if args.since else None
+    with (
+        GitHubClient(settings.fastapi_repo, token) as client,
+        connect(settings.require_database_url()) as conn,
+    ):
+        report = ingest_issues(
+            conn,
+            client,
+            max_issues=args.max_issues,
+            since=since,
+            include_not_planned=args.include_not_planned,
+        )
+    print(f"issues: {report}")
+
+
+def cmd_embed(args: argparse.Namespace) -> None:
+    settings = get_settings()
+    embedder = get_embedder(settings)
+    with connect(settings.require_database_url()) as conn:
+        count = embed_pending(conn, embedder, batch_size=args.batch_size, limit=args.limit)
+    print(f"embedded {count} chunks with {embedder.model}")
+
+
+def cmd_search(args: argparse.Namespace) -> None:
+    settings = get_settings()
+    [embedding] = get_embedder(settings).embed([args.query])
+    with connect(settings.require_database_url()) as conn:
+        hits = hybrid_search(conn, args.query, embedding, limit=args.limit, source=args.source)
+    for rank, hit in enumerate(hits, start=1):
+        print(
+            f"{rank:>2}. [{hit.source}] {hit.heading or hit.title}\n"
+            f"    {hit.citation_url}\n"
+            f"    score={hit.score:.4f} vector_rank={hit.vector_rank} "
+            f"keyword_rank={hit.keyword_rank}"
+        )
+
+
+def cmd_stats(args: argparse.Namespace) -> None:
+    with connect(get_settings().require_database_url()) as conn:
+        rows = conn.execute(
+            """
+            SELECT d.source, count(DISTINCT d.id) AS documents, count(c.id) AS chunks,
+                   count(c.embedding) AS embedded
+            FROM documents d LEFT JOIN chunks c ON c.document_id = d.id
+            GROUP BY d.source ORDER BY d.source
+            """
+        ).fetchall()
+    for row in rows:
+        print(
+            f"{row['source']:<6} documents={row['documents']} chunks={row['chunks']} "
+            f"embedded={row['embedded']}"
+        )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="citewise", description=__doc__)
+    parser.add_argument("-v", "--verbose", action="store_true")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    commands.add_parser("migrate", help="apply database migrations").set_defaults(func=cmd_migrate)
+
+    docs = commands.add_parser("ingest-docs", help="load the FastAPI documentation")
+    docs.add_argument("--path", help="a local FastAPI checkout (skips cloning)")
+    docs.add_argument("--ref", default="master", help="branch or tag to clone")
+    docs.add_argument("--lang", default="en")
+    docs.set_defaults(func=cmd_ingest_docs)
+
+    issues = commands.add_parser("ingest-issues", help="load closed FastAPI issues")
+    issues.add_argument("--max-issues", type=int, default=500)
+    issues.add_argument("--since", help="only issues updated after this ISO date")
+    issues.add_argument("--include-not-planned", action="store_true")
+    issues.set_defaults(func=cmd_ingest_issues)
+
+    embed = commands.add_parser("embed", help="embed chunks that have no embedding yet")
+    embed.add_argument("--batch-size", type=int, default=64)
+    embed.add_argument("--limit", type=int)
+    embed.set_defaults(func=cmd_embed)
+
+    search = commands.add_parser("search", help="run hybrid retrieval for a question")
+    search.add_argument("query")
+    search.add_argument("--limit", type=int, default=8)
+    search.add_argument("--source", choices=["docs", "issue"])
+    search.set_defaults(func=cmd_search)
+
+    commands.add_parser("stats", help="count documents and chunks").set_defaults(func=cmd_stats)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s %(message)s"
+    )
+    logging.getLogger("httpx").setLevel(logging.DEBUG if args.verbose else logging.WARNING)
+    try:
+        args.func(args)
+    except (RuntimeError, httpx.HTTPError, psycopg.OperationalError) as error:
+        sys.exit(f"error: {error}")
+
+
+if __name__ == "__main__":
+    main()
