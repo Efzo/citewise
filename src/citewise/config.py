@@ -1,0 +1,35 @@
+"""Runtime settings, read from the environment (and a local .env file in development)."""
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# The chunks.embedding column is declared as vector(1536) in the first migration.
+# Changing the model to one with another dimension needs a new migration.
+EMBEDDING_DIM = 1536
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    database_url: str | None = None
+
+    embedding_provider: Literal["openai", "hash"] = "openai"
+    embedding_model: str = "text-embedding-3-small"
+    openai_api_key: SecretStr | None = None
+
+    github_token: SecretStr | None = None
+    fastapi_repo: str = "fastapi/fastapi"
+    docs_base_url: str = "https://fastapi.tiangolo.com/"
+
+    def require_database_url(self) -> str:
+        if not self.database_url:
+            raise RuntimeError("DATABASE_URL is not set. Copy .env.example to .env and fill it in.")
+        return self.database_url
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
