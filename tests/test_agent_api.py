@@ -5,14 +5,14 @@ from fastapi.testclient import TestClient
 
 from citewise.api.app import app, get_agent_service
 from citewise.config import Settings, get_settings
-from tests.fakes import CONFIDENT, GOOD_DRAFT, IN_SCOPE, UNSURE, make_agent
+from tests.fakes import CONFIDENT, GOOD_DRAFT, IN_SCOPE, OFF_TOPIC, UNSURE, make_agent
 
 
 @pytest.fixture(autouse=True)
 def clean_app():
     yield
     app.dependency_overrides.clear()
-    for name in ("agent_service", "pool"):
+    for name in ("agent_service", "pool", "ask_limiter"):
         if hasattr(app.state, name):
             delattr(app.state, name)
 
@@ -142,3 +142,36 @@ def test_missing_model_key_is_a_503_with_the_reason(monkeypatch):
     assert response.status_code == 503
     assert "ANTHROPIC_API_KEY" in response.json()["detail"]
     assert pool.closed
+
+
+def test_ask_is_rate_limited_per_client():
+    agent, *_ = make_agent(fast=[OFF_TOPIC, OFF_TOPIC])
+    client = client_for(agent, ask_rate_limit_per_hour=1)
+    question = {"question": "What's the weather?"}
+
+    assert client.post("/v1/ask", json=question).json()["status"] == "declined"
+    limited = client.post("/v1/ask", json=question)
+    assert limited.status_code == 429
+    assert 1 <= int(limited.headers["Retry-After"]) <= 3600
+
+    other = client.post("/v1/ask", json=question, headers={"X-Forwarded-For": "203.0.113.9"})
+    assert other.json()["status"] == "declined"
+
+
+def test_rate_limit_leaves_polling_and_reviews_alone():
+    agent, *_ = make_agent(fast=[IN_SCOPE, UNSURE], answer=[GOOD_DRAFT])
+    client = client_for(agent, ask_rate_limit_per_hour=1)
+    thread_id = client.post("/v1/ask", json={"question": "Run code after response?"}).json()[
+        "thread_id"
+    ]
+
+    for _ in range(3):
+        assert client.get(f"/v1/ask/{thread_id}").json()["status"] == "pending_review"
+    assert client.get("/v1/reviews").status_code == 200
+
+
+def test_rate_limit_can_be_turned_off():
+    agent, *_ = make_agent(fast=[OFF_TOPIC] * 3)
+    client = client_for(agent, ask_rate_limit_per_hour=0)
+    for _ in range(3):
+        assert client.post("/v1/ask", json={"question": "Weather?"}).status_code == 200

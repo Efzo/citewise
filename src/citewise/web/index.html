@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Citewise: cited answers to FastAPI questions</title>
+    <meta
+      name="description"
+      content="Ask a FastAPI question and get an answer cited to the official docs and closed GitHub issues, with uncertain answers held for human review."
+    />
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/static/styles.css" />
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="wrap header-inner">
+        <a class="brand" href="/">
+          <img src="/static/favicon.svg" alt="" width="28" height="28" />
+          <span>Citewise</span>
+        </a>
+        <nav class="header-links">
+          <a href="#how-it-works">How it works</a>
+          <a href="/docs">API</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <section class="intro">
+        <h1>Ask a FastAPI question.<br />Get an answer you can check.</h1>
+        <p class="lede">
+          Citewise answers from the FastAPI documentation and closed GitHub issues. Every claim
+          links to its source, and answers it isn't sure of go to a person before you see them.
+        </p>
+      </section>
+
+      <form id="ask-form" class="ask-card" autocomplete="off">
+        <label for="question" class="visually-hidden">Your question</label>
+        <textarea
+          id="question"
+          name="question"
+          rows="3"
+          minlength="3"
+          maxlength="2000"
+          required
+          placeholder="How do I run code after the response has been sent?"
+        ></textarea>
+        <div class="ask-row">
+          <div class="examples" aria-label="Example questions">
+            <button type="button" class="chip">How do I run code after the response is sent?</button>
+            <button type="button" class="chip">How do I share a database session with Depends?</button>
+            <button type="button" class="chip">Why does my response model drop extra fields?</button>
+          </div>
+          <button id="ask-button" type="submit" class="primary">
+            <span class="button-label">Ask</span>
+            <kbd class="shortcut" aria-hidden="true">⌘↵</kbd>
+          </button>
+        </div>
+      </form>
+
+      <section id="result" class="result" aria-live="polite" hidden></section>
+
+      <section id="how-it-works" class="how">
+        <h2>How it works</h2>
+        <ol class="steps">
+          <li>
+            <strong>Classify.</strong> Questions that aren't about FastAPI are declined, not
+            guessed at.
+          </li>
+          <li>
+            <strong>Retrieve.</strong> Hybrid search (vectors plus keywords, fused by rank) finds
+            the docs sections and closed issues that bear on the question.
+          </li>
+          <li>
+            <strong>Draft with citations.</strong> The model may only use the numbered passages
+            it was given, and cites each claim like [1].
+          </li>
+          <li>
+            <strong>Self-check.</strong> A second model checks every claim against the passage
+            it cites. Low confidence, missing citations or a failed check sends the answer to a
+            human reviewer instead of to you.
+          </li>
+        </ol>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap footer-inner">
+        <span>Citewise v{{VERSION}}</span>
+        <span>Built with FastAPI, LangGraph and Postgres with pgvector.</span>
+      </div>
+    </footer>
+  </body>
+</html>

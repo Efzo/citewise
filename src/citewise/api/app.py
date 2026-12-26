@@ -1,20 +1,24 @@
 """The Citewise HTTP service.
 
-Health checks, a retrieval endpoint for inspecting search results, and the
-agent: ask a question, then (for answers the agent wasn't sure of) list the
-review queue and approve, edit or reject a paused answer.
+A public question page at ``/``, health checks, a retrieval endpoint for
+inspecting search results, and the agent: ask a question, then (for answers the
+agent wasn't sure of) list the review queue and approve, edit or reject a paused
+answer.
 """
 
 import logging
+import math
 import secrets
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated, Literal
 
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from citewise import __version__
@@ -28,6 +32,7 @@ from citewise.agent import (
     RunResult,
 )
 from citewise.agent.runtime import build_agent_service
+from citewise.api.ratelimit import RateLimiter, client_key
 from citewise.config import Settings, get_settings
 from citewise.db import connect, open_pool
 from citewise.embeddings import get_embedder
@@ -53,6 +58,30 @@ app = FastAPI(
     summary="Cited, evaluated answers to FastAPI questions from the docs and closed issues.",
     lifespan=lifespan,
 )
+
+
+# Question page --------------------------------------------------------------------
+
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+
+# The page loads only its own script and stylesheet and calls only this origin.
+_PAGE_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+        "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
+app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def question_page() -> HTMLResponse:
+    """The public page: ask a FastAPI question and read the cited answer."""
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    return HTMLResponse(html.replace("{{VERSION}}", __version__), headers=_PAGE_HEADERS)
 
 
 @app.get("/health", tags=["health"])
@@ -182,6 +211,31 @@ def get_agent_service(request: Request, settings: SettingsDep) -> AgentService:
 
 AgentDep = Annotated[AgentService, Depends(get_agent_service)]
 
+_limiter_lock = threading.Lock()
+
+
+def limit_asks(request: Request, settings: SettingsDep) -> None:
+    """Cap questions per client IP per hour (ASK_RATE_LIMIT_PER_HOUR; 0 turns it off).
+
+    POST /v1/ask is public because the question page calls it, and every question
+    spends model tokens.
+    """
+    limit = settings.ask_rate_limit_per_hour
+    if limit <= 0:
+        return
+    state = request.app.state
+    with _limiter_lock:
+        limiter = getattr(state, "ask_limiter", None)
+        if limiter is None or limiter.limit != limit:
+            limiter = state.ask_limiter = RateLimiter(limit, window_seconds=3600)
+    retry_after = limiter.hit(client_key(request))
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail="too many questions from this address; try again later",
+            headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
+        )
+
 
 def require_reviewer(
     settings: SettingsDep, authorization: Annotated[str | None, Header()] = None
@@ -268,7 +322,12 @@ class ReviewDetail(ReviewSummary):
         )
 
 
-@app.post("/v1/ask", response_model=AskResponse, tags=["agent"])
+@app.post(
+    "/v1/ask",
+    response_model=AskResponse,
+    tags=["agent"],
+    dependencies=[Depends(limit_asks)],
+)
 def ask(request: AskRequest, agent: AgentDep) -> AskResponse:
     """Answer a question with citations, or hold the answer for human review."""
     try:
