@@ -151,7 +151,37 @@ def test_unsupported_claims_go_to_review_even_when_confident():
 
     assert paused_reasons(graph) == ["unsupported_claims"]
     [pending] = graph.get_state(CONFIG).interrupts
-    assert pending.value["check"]["unsupported_claims"] == ["runs in a thread pool"]
+    [issue] = pending.value["check"]["unsupported_claims"]
+    assert issue["claim"] == "runs in a thread pool"
+    assert issue["severity"] == "major"  # a bare string counts as major
+
+
+def test_a_major_issue_holds_the_answer_even_if_marked_supported():
+    check = {
+        "supported": True,
+        "confidence": 0.9,
+        "unsupported_claims": [
+            {"claim": "tasks run in a thread pool", "severity": "major", "reason": "not stated"}
+        ],
+        "reason": "one invented detail",
+    }
+    graph, _, _, _, _ = run(fast=[IN_SCOPE, check], answer=[GOOD_DRAFT])
+    assert paused_reasons(graph) == ["unsupported_claims"]
+
+
+def test_minor_issues_are_recorded_but_do_not_hold_the_answer():
+    check = {
+        "supported": True,
+        "confidence": 0.85,
+        "unsupported_claims": [
+            {"claim": "this is the simplest way", "severity": "minor", "reason": "opinion"}
+        ],
+        "reason": "well supported",
+    }
+    _, output, _, _, _ = run(fast=[IN_SCOPE, check], answer=[GOOD_DRAFT])
+
+    assert output["status"] == "answered"
+    assert output["check"]["unsupported_claims"][0]["severity"] == "minor"
 
 
 def test_unusable_self_check_goes_to_review_instead_of_passing():

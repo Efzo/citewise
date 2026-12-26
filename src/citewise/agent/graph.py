@@ -203,7 +203,9 @@ def build_graph(
             log.warning("self-check output unusable: %s", error)
             return {"check": {"error": str(error)}, "review_reasons": ["check_failed"]}
 
-        if not result.supported or result.unsupported_claims:
+        # Minor issues stay on record for reviewers but don't hold an answer: holding
+        # every answer over a paraphrase or a missing nuance made the demo useless.
+        if not result.supported or result.major_issues:
             reasons.append("unsupported_claims")
         if result.confidence < config.review_confidence_threshold:
             reasons.append("low_confidence")

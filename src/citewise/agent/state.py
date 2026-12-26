@@ -9,7 +9,7 @@ strings), never live objects such as connections.
 import operator
 from typing import Annotated, Literal, TypedDict
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 Category = Literal["in_scope", "off_topic"]
 
@@ -89,11 +89,33 @@ class Draft(BaseModel):
     answer: str = Field(description="Markdown answer citing passages as [1], [2].")
 
 
-class SelfCheck(BaseModel):
-    supported: bool = Field(description="Every factual claim is backed by a cited passage.")
-    confidence: float = Field(ge=0, le=1)
-    unsupported_claims: list[str] = Field(default_factory=list)
+class ClaimIssue(BaseModel):
+    """One claim the self-check couldn't match to its sources."""
+
+    claim: str
+    # major: a reader could be misled (a fact no passage gives, a contradiction, broken code).
+    # minor: an overstatement or a likely-true detail the passages don't spell out.
+    severity: Literal["major", "minor"] = "major"
     reason: str = ""
+
+
+class SelfCheck(BaseModel):
+    supported: bool = Field(description="No claim a reader would rely on is unsupported.")
+    confidence: float = Field(ge=0, le=1)
+    unsupported_claims: list[ClaimIssue] = Field(default_factory=list)
+    reason: str = ""
+
+    @field_validator("unsupported_claims", mode="before")
+    @classmethod
+    def _plain_strings_are_major(cls, value: object) -> object:
+        # A bare string (the older shape, or a model that skips the object) counts as major.
+        if isinstance(value, list):
+            return [{"claim": item} if isinstance(item, str) else item for item in value]
+        return value
+
+    @property
+    def major_issues(self) -> list[ClaimIssue]:
+        return [issue for issue in self.unsupported_claims if issue.severity == "major"]
 
 
 class ReviewDecision(BaseModel):
