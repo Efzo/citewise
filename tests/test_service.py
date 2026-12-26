@@ -12,6 +12,7 @@ def test_confident_answer_is_not_queued():
 
     assert result.status == "answered"
     assert result.answer == GOOD_DRAFT["answer"]
+    assert result.confidence == CONFIDENT["confidence"]
     assert agent.reviews.list() == []
     assert agent.get(result.thread_id) == result
 
@@ -30,6 +31,7 @@ def test_unsure_answer_is_queued_and_hidden_until_decided():
     assert result.status == "pending_review"
     assert result.answer is None
     assert result.review_reasons == ["low_confidence"]
+    assert result.confidence == UNSURE["confidence"]
     [record] = agent.reviews.list()
     assert record.thread_id == result.thread_id
     assert record.request["draft"] == GOOD_DRAFT["answer"]
