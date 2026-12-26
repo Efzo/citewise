@@ -49,10 +49,13 @@ class Completion:
     model: str
     input_tokens: int = 0
     output_tokens: int = 0
+    # True when the model hit max_tokens before it finished replying.
+    truncated: bool = False
 
     def usage(self, step: str) -> dict:
         """A row for the graph's usage log: which step spent which tokens on which model."""
-        return {"step": step, **{k: v for k, v in asdict(self).items() if k != "text"}}
+        hidden = ("text", "truncated")
+        return {"step": step, **{k: v for k, v in asdict(self).items() if k not in hidden}}
 
 
 class ChatModel(Protocol):
@@ -62,18 +65,34 @@ class ChatModel(Protocol):
 
 
 class AnthropicChat:
-    def __init__(self, spec: ModelSpec, api_key: str, timeout: float) -> None:
+    """Claude through the Messages API.
+
+    Current Claude models think before they answer, and that thinking is billed
+    against ``max_tokens``. A tight limit can be spent entirely on thinking,
+    leaving no text at all, so callers give each step generous headroom and
+    ``effort`` keeps the thinking short where depth doesn't help (routing and
+    the self-check).
+    """
+
+    def __init__(
+        self, spec: ModelSpec, api_key: str, timeout: float, effort: str | None = None
+    ) -> None:
         from anthropic import Anthropic  # lazy: tests never construct a real client
 
         self.spec = spec
+        self.effort = effort or None
         self._client = Anthropic(api_key=api_key, timeout=timeout, max_retries=2)
 
     def complete(self, *, system: str, prompt: str, max_tokens: int) -> Completion:
+        extra: dict = {}
+        if self.effort:
+            extra["output_config"] = {"effort": self.effort}
         response = self._client.messages.create(
             model=self.spec.model,
             max_tokens=max_tokens,
             system=system,
             messages=[{"role": "user", "content": prompt}],
+            **extra,
         )
         text = "".join(block.text for block in response.content if block.type == "text")
         return Completion(
@@ -81,6 +100,7 @@ class AnthropicChat:
             model=str(self.spec),
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
+            truncated=getattr(response, "stop_reason", None) == "max_tokens",
         )
 
 
@@ -101,11 +121,13 @@ class OpenAIChat:
             ],
         )
         usage = response.usage
+        choice = response.choices[0]
         return Completion(
-            text=response.choices[0].message.content or "",
+            text=choice.message.content or "",
             model=str(self.spec),
             input_tokens=usage.prompt_tokens if usage else 0,
             output_tokens=usage.completion_tokens if usage else 0,
+            truncated=getattr(choice, "finish_reason", None) == "length",
         )
 
 
@@ -157,6 +179,12 @@ class ModelRouter:
         try:
             return parse_json_reply(first.text, schema), [first]
         except ModelOutputError as error:
+            if first.truncated:
+                # Asking again with the same limit would run out the same way.
+                raise ModelOutputError(
+                    f"{model.spec} used all {max_tokens} output tokens before finishing its "
+                    "reply; raise this step's token limit or lower the model's effort"
+                ) from error
             retry_prompt = (
                 f"{prompt}\n\nYour previous reply could not be used ({error}). "
                 "Reply again with a single valid JSON object."
@@ -165,7 +193,7 @@ class ModelRouter:
             return parse_json_reply(second.text, schema), [first, second]
 
 
-def build_chat_model(spec: ModelSpec, settings: Settings) -> ChatModel:
+def build_chat_model(spec: ModelSpec, settings: Settings, effort: str | None = None) -> ChatModel:
     keys = {"anthropic": settings.anthropic_api_key, "openai": settings.openai_api_key}
     key = keys[spec.provider]
     if not key:
@@ -173,14 +201,19 @@ def build_chat_model(spec: ModelSpec, settings: Settings) -> ChatModel:
             f"{spec.provider.upper()}_API_KEY is not set, and {spec} needs it. "
             "Set the key, or point ANSWER_MODEL / FAST_MODEL at a provider you have a key for."
         )
-    chat_class = AnthropicChat if spec.provider == "anthropic" else OpenAIChat
-    return chat_class(spec, key.get_secret_value(), settings.model_timeout_seconds)
+    if spec.provider == "anthropic":
+        return AnthropicChat(spec, key.get_secret_value(), settings.model_timeout_seconds, effort)
+    return OpenAIChat(spec, key.get_secret_value(), settings.model_timeout_seconds)
 
 
 def build_router(settings: Settings) -> ModelRouter:
     return ModelRouter(
         {
-            "answer": build_chat_model(ModelSpec.parse(settings.answer_model), settings),
-            "fast": build_chat_model(ModelSpec.parse(settings.fast_model), settings),
+            "answer": build_chat_model(
+                ModelSpec.parse(settings.answer_model), settings, settings.answer_model_effort
+            ),
+            "fast": build_chat_model(
+                ModelSpec.parse(settings.fast_model), settings, settings.fast_model_effort
+            ),
         }
     )

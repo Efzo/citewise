@@ -277,6 +277,9 @@ class AskResponse(BaseModel):
     citations: list[AnswerCitation]
     review_reasons: list[str]
     usage: list[dict]
+    confidence: float | None = Field(
+        default=None, description="The self-check's confidence from 0 to 1, if it ran."
+    )
 
     @classmethod
     def from_result(cls, result: RunResult) -> "AskResponse":

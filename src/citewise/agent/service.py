@@ -33,6 +33,8 @@ class RunResult:
     citations: list[dict] = field(default_factory=list)
     review_reasons: list[str] = field(default_factory=list)
     usage: list[dict] = field(default_factory=list)
+    # The self-check's confidence (0 to 1), or None when it didn't run.
+    confidence: float | None = None
 
 
 class AgentService:
@@ -61,6 +63,7 @@ class AgentService:
         values = snapshot.values
         if not values:
             return None
+        confidence = values.get("check", {}).get("confidence")
         if snapshot.interrupts:
             return RunResult(
                 thread_id=thread_id,
@@ -69,6 +72,7 @@ class AgentService:
                 citations=values.get("citations", []),
                 review_reasons=values.get("review_reasons", []),
                 usage=values.get("usage", []),
+                confidence=confidence,
             )
         return RunResult(
             thread_id=thread_id,
@@ -77,6 +81,7 @@ class AgentService:
             citations=values.get("citations", []),
             review_reasons=values.get("review_reasons", []),
             usage=values.get("usage", []),
+            confidence=confidence,
         )
 
     def decide(self, thread_id: str, decision: ReviewDecision) -> RunResult:

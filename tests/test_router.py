@@ -4,7 +4,7 @@ import pytest
 from pydantic import BaseModel
 
 from citewise.config import Settings
-from citewise.models import ModelOutputError, ModelRouter, ModelSpec, build_router
+from citewise.models import Completion, ModelOutputError, ModelRouter, ModelSpec, build_router
 from citewise.models.router import AnthropicChat, OpenAIChat, parse_json_reply
 from tests.fakes import FakeChatModel
 
@@ -134,3 +134,63 @@ def test_openai_chat_maps_the_request_and_usage():
         "input_tokens": 3,
         "output_tokens": 2,
     }
+
+
+class TruncatingModel:
+    """Spends its whole token limit without replying, like a model that only thought."""
+
+    spec = ModelSpec("anthropic", "claude-haiku-5-5")
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def complete(self, *, system: str, prompt: str, max_tokens: int) -> Completion:
+        self.calls += 1
+        return Completion(text="", model=str(self.spec), output_tokens=max_tokens, truncated=True)
+
+
+def test_complete_json_names_a_spent_token_limit_and_does_not_retry():
+    model = TruncatingModel()
+    router = ModelRouter({"answer": model, "fast": model})
+
+    with pytest.raises(ModelOutputError, match="used all 600 output tokens"):
+        router.complete_json("fast", system="s", prompt="p", schema=Reply, max_tokens=600)
+    assert model.calls == 1
+
+
+def _fake_anthropic(chat: AnthropicChat, sent: dict, stop_reason: str = "end_turn") -> None:
+    def create(**kwargs):
+        sent.update(kwargs)
+        return SimpleNamespace(
+            content=[
+                SimpleNamespace(type="thinking", thinking=""),
+                SimpleNamespace(type="text", text='{"ok": true}'),
+            ],
+            usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            stop_reason=stop_reason,
+        )
+
+    chat._client = SimpleNamespace(messages=SimpleNamespace(create=create))
+
+
+def test_anthropic_chat_sends_effort_only_when_set():
+    sent: dict = {}
+    chat = AnthropicChat(ModelSpec("anthropic", "claude-haiku-5-5"), "key", timeout=5, effort="low")
+    _fake_anthropic(chat, sent)
+    completion = chat.complete(system="s", prompt="p", max_tokens=10)
+    assert sent["output_config"] == {"effort": "low"}
+    assert completion.text == '{"ok": true}'  # thinking blocks are skipped
+    assert completion.truncated is False
+
+    sent.clear()
+    chat = AnthropicChat(ModelSpec("anthropic", "claude-sonnet-5-5"), "key", timeout=5, effort="")
+    _fake_anthropic(chat, sent, stop_reason="max_tokens")
+    assert chat.complete(system="s", prompt="p", max_tokens=10).truncated is True
+    assert "output_config" not in sent
+
+
+def test_build_router_runs_the_fast_role_at_low_effort_by_default():
+    settings = Settings(_env_file=None, anthropic_api_key="test-anthropic")
+    router = build_router(settings)
+    assert router.model("fast").effort == "low"
+    assert router.model("answer").effort is None

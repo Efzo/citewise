@@ -134,7 +134,7 @@ For the page to answer on a deployment, the host needs `DATABASE_URL` (an ingest
 
 ## What's in week 2
 
-- **Model router** (`models/router.py`): Claude and OpenAI behind one `complete()` interface, chosen per role (`ANSWER_MODEL`, `FAST_MODEL`) as `provider:model`. JSON replies are validated with Pydantic, and an unusable reply gets one retry with the parse error.
+- **Model router** (`models/router.py`): Claude and OpenAI behind one `complete()` interface, chosen per role (`ANSWER_MODEL`, `FAST_MODEL`) as `provider:model`. JSON replies are validated with Pydantic, and an unusable reply gets one retry with the parse error. Current Claude models think before they reply and that counts against `max_tokens`, so each step has generous headroom, the fast role runs at low effort (`FAST_MODEL_EFFORT`), and a reply cut off by the limit fails with a message that says so instead of being retried.
 - **Agent graph** (`agent/graph.py`, `agent/state.py`, `agent/prompts.py`): the six nodes above. Prompts wrap passages in `<passage>` tags and tell the model they are reference material, not instructions.
 - **Durable human review** (`agent/service.py`, `agent/reviews.py`, `db/migrations/0002_review_queue.sql`): the Postgres checkpointer plus a review queue with single-decision claims. `citewise migrate` now also creates LangGraph's checkpoint tables.
 - **API and CLI**: the endpoints above, plus `citewise ask`, `citewise reviews` and `citewise review`.

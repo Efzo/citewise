@@ -1,5 +1,6 @@
 // Citewise question page. Plain JavaScript, no build step, no third-party code.
-// Talks only to this origin: POST /v1/ask to ask, GET /v1/ask/{id} to follow a held answer.
+// Talks only to this origin: POST /v1/ask to ask, GET /v1/ask/{id} to follow a held answer,
+// and GET /health/ready for the size of the index.
 // Everything from the server is escaped before it reaches the page.
 
 "use strict";
@@ -11,6 +12,7 @@ const STATUS = {
   declined: { label: "Outside FastAPI", tone: "" },
   rejected: { label: "Not sent", tone: "bad" },
   pending_review: { label: "Held for review", tone: "warn" },
+  working: { label: "Working", tone: "" },
 };
 
 const REASONS = {
@@ -27,12 +29,24 @@ const POLL_EVERY_MS = 15000;
 const POLL_FOR_MS = 10 * 60 * 1000;
 const ASK_TIMEOUT_MS = 120000;
 
+// Rough timings for the progress display while the server works. The display
+// settles on what actually happened as soon as the answer arrives.
+const ESTIMATE = [
+  { at: 0, stage: "classify", note: "Reading the question" },
+  { at: 1800, stage: "retrieve", note: "Searching docs + issues" },
+  { at: 3800, stage: "draft", note: "Writing with citations" },
+  { at: 15000, stage: "check", note: "Checking every claim" },
+];
+const STAGES = ["classify", "retrieve", "draft", "check", "final"];
+
 const form = document.getElementById("ask-form");
 const textarea = document.getElementById("question");
 const button = document.getElementById("ask-button");
 const resultEl = document.getElementById("result");
+const pipelineEl = document.getElementById("pipeline");
 
 let pollTimer = null;
+let estimateTimers = [];
 
 // Escaping and safe links -----------------------------------------------------
 
@@ -51,6 +65,14 @@ function safeUrl(url) {
     return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : null;
   } catch {
     return null;
+  }
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).host.replace(/^www\./, "");
+  } catch {
+    return "";
   }
 }
 
@@ -78,7 +100,7 @@ function renderInline(text, citedNumbers) {
           .map((n) =>
             citedNumbers.has(n)
               ? `<sup class="cite"><a href="#source-${n}" data-source="${n}" aria-label="Source ${n}">${n}</a></sup>`
-              : `<sup class="cite">${n}</sup>`,
+              : `<sup class="cite"><span>${n}</span></sup>`,
           )
           .join(""),
       );
@@ -150,6 +172,96 @@ function renderMarkdown(text, citedNumbers) {
   return html;
 }
 
+// Pipeline display -------------------------------------------------------------------
+
+function stageEl(name) {
+  return pipelineEl.querySelector(`[data-stage="${name}"]`);
+}
+
+function setStage(name, state, note) {
+  const el = stageEl(name);
+  if (!el) return;
+  el.classList.remove("active", "done", "flagged", "failed", "skipped");
+  if (state) el.classList.add(state);
+  el.querySelector("small").textContent = note;
+}
+
+function clearEstimate() {
+  for (const timer of estimateTimers) clearTimeout(timer);
+  estimateTimers = [];
+}
+
+function resetPipeline() {
+  clearEstimate();
+  for (const name of STAGES) setStage(name, "", "Waiting");
+  stageEl("final").querySelector("strong").textContent = "Answer";
+  pipelineEl.hidden = false;
+}
+
+function startEstimate() {
+  resetPipeline();
+  ESTIMATE.forEach((step, index) => {
+    estimateTimers.push(
+      setTimeout(() => {
+        if (index > 0) setStage(ESTIMATE[index - 1].stage, "done", "Done");
+        setStage(step.stage, "active", step.note);
+      }, step.at),
+    );
+  });
+}
+
+function percent(confidence) {
+  return typeof confidence === "number" ? `${Math.round(confidence * 100)}%` : "";
+}
+
+// Sets every stage from the finished (or paused) run.
+function settlePipeline(result) {
+  clearEstimate();
+  pipelineEl.hidden = false;
+  const reasons = new Set(result.review_reasons || []);
+  const cited = result.citations.length;
+  const conf = percent(result.confidence);
+  const skip = (...names) => names.forEach((n) => setStage(n, "skipped", "Skipped"));
+
+  if (result.status === "declined") {
+    setStage("classify", "flagged", "Not about FastAPI");
+    skip("retrieve", "draft", "check");
+  } else {
+    setStage("classify", "done", "In scope");
+    if (reasons.has("no_passages")) {
+      setStage("retrieve", "flagged", "Nothing found");
+      skip("draft", "check");
+    } else {
+      setStage("retrieve", "done", "Sources found");
+      if (reasons.has("model_unanswerable")) {
+        setStage("draft", "flagged", "Sources fall short");
+        skip("check");
+      } else {
+        setStage("draft", "done", cited === 1 ? "1 citation" : `${cited} citations`);
+        if (reasons.has("check_failed")) setStage("check", "failed", "Couldn't run");
+        else if (reasons.has("missing_citations")) setStage("check", "flagged", "No citations");
+        else if (reasons.has("invalid_citations")) setStage("check", "flagged", "Bad citation");
+        else if (reasons.has("unsupported_claims")) setStage("check", "flagged", "Unsupported claim");
+        else if (reasons.has("low_confidence")) setStage("check", "flagged", `Low confidence ${conf}`.trim());
+        else setStage("check", "done", conf ? `Confidence ${conf}` : "Passed");
+      }
+    }
+  }
+
+  const finalLabel = stageEl("final").querySelector("strong");
+  const finals = {
+    answered: ["Answer", "done", "Delivered"],
+    approved: ["Review", "done", "Approved"],
+    edited: ["Review", "done", "Edited"],
+    rejected: ["Review", "failed", "Rejected"],
+    declined: ["Answer", "flagged", "Declined"],
+    pending_review: ["Review", "flagged", "With a reviewer"],
+  };
+  const [label, state, note] = finals[result.status] ?? ["Answer", "", result.status];
+  finalLabel.textContent = label;
+  setStage("final", state, note);
+}
+
 // Rendering ----------------------------------------------------------------------
 
 function show(html) {
@@ -159,7 +271,9 @@ function show(html) {
 
 function head(status, question) {
   const meta = STATUS[status] ?? { label: status, tone: "" };
-  const asked = question ? `<p class="asked">You asked: ${escapeHtml(question)}</p>` : "<span></span>";
+  const asked = question
+    ? `<p class="asked"><b>Question</b>${escapeHtml(question)}</p>`
+    : `<p class="asked"><b>Shared answer</b></p>`;
   return `<div class="result-head">${asked}<span class="badge ${meta.tone}">${escapeHtml(meta.label)}</span></div>`;
 }
 
@@ -167,80 +281,116 @@ function sourcesHtml(citations) {
   if (!citations.length) return "";
   const items = citations
     .map((c) => {
+      const n = Number(c.number);
       const url = safeUrl(c.url);
-      const title = escapeHtml(c.title || c.url);
-      const link = url
-        ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${title}</a>`
-        : title;
-      const kind = c.source === "issue" ? "GitHub issue" : "Docs";
-      const heading = c.heading && c.heading !== c.title ? `<span>${escapeHtml(c.heading)}</span>` : "";
-      return `<li class="source" id="source-${Number(c.number)}">
-          <span class="source-number">[${Number(c.number)}]</span>
-          <div>${link}<div class="source-meta"><span class="kind">${kind}</span>${heading}</div></div>
-        </li>`;
+      const isIssue = c.source === "issue";
+      const heading = c.heading && c.heading !== c.title ? `<span class="source-heading">${escapeHtml(c.heading)}</span>` : "";
+      const inner = `
+          <span class="source-num">${n}</span>
+          <span class="source-kind">
+            <span class="kind-tag ${isIssue ? "issue" : "docs"}">${isIssue ? "Issue" : "Docs"}</span>
+            <span class="source-host">${escapeHtml(url ? hostOf(url) : "")}</span>
+          </span>
+          <span class="source-title">${escapeHtml(c.title || c.url)}</span>
+          ${heading}`;
+      return url
+        ? `<li><a class="source-card" id="source-${n}" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${inner}</a></li>`
+        : `<li><div class="source-card" id="source-${n}">${inner}</div></li>`;
     })
     .join("");
-  return `<div class="sources"><h3>Sources</h3><ol>${items}</ol></div>`;
+  const count = citations.length === 1 ? "1 source" : `${citations.length} sources`;
+  return `<aside class="sources" aria-label="Sources"><p class="sources-title"><span>Sources</span><span>${count}</span></p><ol>${items}</ol></aside>`;
 }
 
-function usageHtml(usage) {
-  if (!usage?.length) return "";
-  const tokens = usage.reduce((sum, u) => sum + (u.input_tokens || 0) + (u.output_tokens || 0), 0);
-  const calls = usage.length === 1 ? "1 model call" : `${usage.length} model calls`;
-  return `<p class="meta-line">${calls} · ${tokens.toLocaleString()} tokens</p>`;
+function statsHtml(result, elapsedMs) {
+  const usage = result.usage || [];
+  const parts = [];
+  const conf = percent(result.confidence);
+  if (conf) parts.push(`<span>confidence <b>${conf}</b></span>`);
+  if (usage.length) {
+    const tokens = usage.reduce((sum, u) => sum + (u.input_tokens || 0) + (u.output_tokens || 0), 0);
+    parts.push(`<span><b>${usage.length}</b> model ${usage.length === 1 ? "call" : "calls"}</span>`);
+    parts.push(`<span><b>${tokens.toLocaleString()}</b> tokens</span>`);
+  }
+  if (elapsedMs) parts.push(`<span><b>${(elapsedMs / 1000).toFixed(1)}s</b></span>`);
+  return parts.length ? `<span class="stats">${parts.join("")}</span>` : "";
 }
 
-function renderResult(result, question) {
+function renderResult(result, question, elapsedMs = 0) {
   stopPolling();
+  settlePipeline(result);
+  setRunInUrl(result.thread_id);
   if (result.status === "pending_review") {
     renderPending(result, question);
     return;
   }
   const cited = new Set(result.citations.map((c) => Number(c.number)));
+  const sources = sourcesHtml(result.citations);
   show(
     head(result.status, question) +
-      `<div class="answer">${renderMarkdown(result.answer, cited)}</div>` +
-      sourcesHtml(result.citations) +
-      usageHtml(result.usage),
+      `<div class="result-body ${sources ? "" : "single"}">
+        <div class="answer-col">
+          <div class="answer">${renderMarkdown(result.answer, cited)}</div>
+          <div class="answer-tools">
+            <button type="button" class="tool" data-copy="answer">Copy answer</button>
+            <button type="button" class="tool" data-copy="link">Copy link</button>
+            ${statsHtml(result, elapsedMs)}
+          </div>
+        </div>
+        ${sources}
+      </div>`,
   );
+  resultEl.dataset.answer = result.answer ?? "";
 }
 
 function renderPending(result, question, note = "") {
   const reasons = result.review_reasons
     .map((r) => `<li>${escapeHtml(REASONS[r] ?? r.replaceAll("_", " "))}</li>`)
     .join("");
-  setRunInUrl(result.thread_id);
+  const noDraft = result.review_reasons.some((r) => r === "no_passages" || r === "model_unanswerable");
+  const title = noDraft
+    ? "Citewise couldn't find a grounded answer, so a person will take a look."
+    : "Citewise drafted an answer but won't show it until a person checks it.";
   show(
     head("pending_review", question) +
       `<div class="notice">
-        <p><strong>Citewise drafted an answer but isn't sure enough to show it yet.</strong>
-        A person will approve, correct or reject it before it appears here.</p>
-        ${reasons ? `<ul>${reasons}</ul>` : ""}
-        <p>Keep this page open, or bookmark it and come back later. The link holds your place.</p>
+        <p class="notice-title">${title}</p>
+        <p>A reviewer will answer, correct or reject it. This page checks back on its own.</p>
+        ${reasons ? `<ul class="reason-list">${reasons}</ul>` : ""}
+        <div class="actions">
+          <button type="button" class="tool" id="check-again">Check again</button>
+          <button type="button" class="tool" data-copy="link">Copy link</button>
+          <span class="hint" id="poll-note">${escapeHtml(note || "Bookmark this page to come back later.")}</span>
+        </div>
         <p class="run-id">Run ${escapeHtml(result.thread_id)}</p>
-      </div>
-      <div class="actions">
-        <button type="button" class="secondary" id="check-again">Check again</button>
-        <span class="asked" id="poll-note">${escapeHtml(note)}</span>
       </div>`,
   );
-  document.getElementById("check-again").addEventListener("click", () => checkRun(result.thread_id, question, true));
+  document
+    .getElementById("check-again")
+    .addEventListener("click", () => checkRun(result.thread_id, question, true));
   startPolling(result.thread_id, question);
 }
 
 function renderError(title, detail) {
   stopPolling();
+  clearEstimate();
+  pipelineEl.hidden = true;
   show(
-    `<div class="result-head"><span></span><span class="badge bad">Something went wrong</span></div>
-     <div class="notice"><p><strong>${escapeHtml(title)}</strong></p>${detail ? `<p>${escapeHtml(detail)}</p>` : ""}</div>`,
+    `<div class="result-head"><p class="asked"><b>Error</b></p><span class="badge bad">Something went wrong</span></div>
+     <div class="notice"><p class="notice-title">${escapeHtml(title)}</p>${detail ? `<p>${escapeHtml(detail)}</p>` : ""}</div>`,
   );
 }
 
-function renderLoading(
-  message = "Searching the docs and issues, drafting a cited answer and checking it. This can take up to a minute.",
-) {
+function renderLoading(question, caption) {
   show(
-    `<div class="loading"><span class="spinner" aria-hidden="true"></span><span>${escapeHtml(message)}</span></div>`,
+    head("working", question) +
+      `<div class="skeleton" aria-busy="true">
+        <div class="skeleton-line"></div>
+        <div class="skeleton-line"></div>
+        <div class="skeleton-line"></div>
+        <div class="skeleton-line"></div>
+        <p class="skeleton-caption">${escapeHtml(caption)}</p>
+      </div>`,
   );
 }
 
@@ -282,7 +432,10 @@ async function describeError(response) {
 async function ask(question) {
   stopPolling();
   setBusy(true);
-  renderLoading();
+  startEstimate();
+  renderLoading(question, "Searching the docs and issues, drafting a cited answer and checking it. This usually takes 15 to 40 seconds.");
+  resultEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  const started = performance.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ASK_TIMEOUT_MS);
   try {
@@ -296,7 +449,7 @@ async function ask(question) {
       renderError(...(await describeError(response)));
       return;
     }
-    renderResult(await response.json(), question);
+    renderResult(await response.json(), question, performance.now() - started);
   } catch (error) {
     if (error.name === "AbortError") {
       renderError("That took too long.", "The server didn't answer within two minutes. Please try again.");
@@ -349,12 +502,13 @@ function stopPolling() {
 
 function setBusy(busy) {
   button.disabled = busy;
-  button.querySelector(".button-label").textContent = busy ? "Asking…" : "Ask";
+  button.querySelector(".button-label").textContent = busy ? "Working…" : "Ask";
 }
 
 function setRunInUrl(threadId) {
   const url = new URL(window.location.href);
   url.searchParams.set("run", threadId);
+  url.hash = "";
   window.history.replaceState(null, "", url);
 }
 
@@ -363,6 +517,34 @@ function clearRunFromUrl() {
   if (url.searchParams.has("run")) {
     url.searchParams.delete("run");
     window.history.replaceState(null, "", url);
+  }
+}
+
+async function copyText(text, buttonEl) {
+  const original = buttonEl.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    buttonEl.textContent = "Copied";
+  } catch {
+    buttonEl.textContent = "Couldn't copy";
+  }
+  setTimeout(() => {
+    buttonEl.textContent = original;
+  }, 1500);
+}
+
+async function showIndexSize() {
+  const stat = document.getElementById("index-stat");
+  if (!stat) return;
+  try {
+    const response = await fetch("/health/ready");
+    if (!response.ok) return;
+    const body = await response.json();
+    if (body.embedded_chunks > 0) {
+      stat.textContent = `${Number(body.embedded_chunks).toLocaleString()} passages indexed`;
+    }
+  } catch {
+    // keep the default label
   }
 }
 
@@ -394,6 +576,12 @@ for (const chip of document.querySelectorAll(".chip")) {
 }
 
 resultEl.addEventListener("click", (event) => {
+  const copy = event.target.closest("[data-copy]");
+  if (copy) {
+    const text = copy.dataset.copy === "answer" ? resultEl.dataset.answer || "" : window.location.href;
+    copyText(text, copy);
+    return;
+  }
   const link = event.target.closest("a[data-source]");
   if (!link) return;
   event.preventDefault();
@@ -404,14 +592,28 @@ resultEl.addEventListener("click", (event) => {
   setTimeout(() => target.classList.remove("flash"), 1600);
 });
 
+// Hovering a citation lights up its source card, and the other way round.
+function linkHover(event, on) {
+  const cite = event.target.closest("a[data-source]");
+  const card = event.target.closest(".source-card");
+  const n = cite ? cite.dataset.source : card ? card.id.replace("source-", "") : null;
+  if (!n) return;
+  document.getElementById(`source-${n}`)?.classList.toggle("hot", on);
+  for (const a of resultEl.querySelectorAll(`a[data-source="${n}"]`)) a.classList.toggle("hot", on);
+}
+resultEl.addEventListener("mouseover", (event) => linkHover(event, true));
+resultEl.addEventListener("mouseout", (event) => linkHover(event, false));
+
 if (!/Mac|iPhone|iPad/.test(navigator.platform)) {
   const shortcut = document.querySelector(".shortcut");
   if (shortcut) shortcut.textContent = "Ctrl↵";
 }
 
+showIndexSize();
+
 const runFromUrl = new URLSearchParams(window.location.search).get("run");
 if (runFromUrl && /^[A-Za-z0-9_-]{1,64}$/.test(runFromUrl)) {
-  renderLoading("Looking up that answer…");
+  renderLoading("", "Looking up that answer…");
   fetch(`/v1/ask/${encodeURIComponent(runFromUrl)}`)
     .then(async (response) => {
       if (!response.ok) {
