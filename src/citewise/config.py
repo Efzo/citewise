@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     review_confidence_threshold: float = 0.7
     # When set, the review endpoints require "Authorization: Bearer <token>".
     review_api_token: SecretStr | None = None
+    # Questions each client IP may ask per hour through POST /v1/ask (the public
+    # question page uses it). 0 turns the limit off. Counted per server process.
+    ask_rate_limit_per_hour: int = 20
 
     github_token: SecretStr | None = None
     fastapi_repo: str = "fastapi/fastapi"
