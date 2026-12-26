@@ -111,11 +111,26 @@ Set `REVIEW_API_TOKEN` before deploying anywhere public: the review endpoints th
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /v1/ask` | Run a question through the graph. Returns the answer, or `pending_review`. |
+| `GET /` | The question page (see below). |
+| `POST /v1/ask` | Run a question through the graph. Returns the answer, or `pending_review`. Public, limited per client IP. |
 | `GET /v1/ask/{thread_id}` | Poll a run for its final answer. |
 | `GET /v1/reviews?status=pending` | List the review queue (or decided reviews by outcome). |
 | `GET /v1/reviews/{thread_id}` | One review with its draft, passages and self-check. |
 | `POST /v1/reviews/{thread_id}/decision` | `approve`, `edit` (with `answer`) or `reject`. Resumes the run. |
+
+## The question page
+
+`GET /` serves a small page where anyone can ask a FastAPI question and read the answer with its numbered sources: docs sections and closed GitHub issues, each a link. When the agent holds an answer for review, the page says so, lists why in plain words, and checks back every 15 seconds; the `?run=<id>` link it puts in the address bar brings a visitor back to the same run later.
+
+It is plain HTML, CSS and JavaScript in `src/citewise/web/`, served by FastAPI itself. There is no frontend build, and the files ship inside the Python package, so the Vercel deploy picks them up with the API.
+
+How it stays safe to leave public:
+
+- **The page only uses the public endpoints**, `POST /v1/ask` and `GET /v1/ask/{id}`. The review endpoints keep requiring `REVIEW_API_TOKEN`, and the token never reaches the browser. Run ids are random UUIDs, so a run link works like an unguessable URL.
+- **Asking is rate limited** per client IP (`ASK_RATE_LIMIT_PER_HOUR`, default 20; `0` turns it off), because every question spends model tokens. Polling and reviews aren't limited. The counts live in process memory, so on Vercel each warm instance counts on its own: it stops one visitor hammering the page, but it isn't a budget. Set a monthly spend limit with your model provider for that, and optionally a Vercel firewall rate-limit rule.
+- **The page loads nothing from other origins**, and a Content-Security-Policy header pins its scripts, styles and requests to the same origin. Answers are rendered from escaped text, and only `http(s)` links become clickable.
+
+For the page to answer on a deployment, the host needs `DATABASE_URL` (an ingested and embedded database), `OPENAI_API_KEY` for query embeddings, and a key for the provider in `ANSWER_MODEL` and `FAST_MODEL`. Without them the page shows that Citewise isn't answering yet.
 
 ## What's in week 2
 
@@ -195,6 +210,8 @@ src/citewise/
     runtime.py           builds the production agent from settings
   models/router.py       Claude and OpenAI behind one interface
   api/app.py             FastAPI service
+  api/ratelimit.py       per-IP limit on POST /v1/ask
+  web/                   the question page: index.html and static/ (no build step)
   db/                    connections, pool, migration runner, SQL migrations
   ingest/
     chunking.py          heading-aware markdown chunker
