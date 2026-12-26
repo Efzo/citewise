@@ -42,6 +42,7 @@ class ReviewRecord:
     decision: dict | None
     created_at: datetime
     decided_at: datetime | None
+    framework: str = "fastapi"
 
 
 class ReviewStore(Protocol):
@@ -58,7 +59,9 @@ class ReviewStore(Protocol):
     def complete(self, thread_id: str, status: ReviewStatus, decision: dict) -> None: ...
 
 
-_COLUMNS = "thread_id, question, reasons, request, status, decision, created_at, decided_at"
+_COLUMNS = (
+    "thread_id, question, reasons, request, status, decision, created_at, decided_at, framework"
+)
 
 
 class PostgresReviewStore:
@@ -69,11 +72,17 @@ class PostgresReviewStore:
         with self._pool.connection() as conn:
             conn.execute(
                 """
-                INSERT INTO review_queue (thread_id, question, reasons, request)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO review_queue (thread_id, question, reasons, request, framework)
+                VALUES (%s, %s, %s, %s, %s)
                 ON CONFLICT (thread_id) DO NOTHING
                 """,
-                (thread_id, request["question"], request.get("reasons", []), Jsonb(request)),
+                (
+                    thread_id,
+                    request["question"],
+                    request.get("reasons", []),
+                    Jsonb(request),
+                    request.get("framework", "fastapi"),
+                ),
             )
 
     def list(self, status: ReviewStatus = "pending", limit: int = 50) -> list[ReviewRecord]:

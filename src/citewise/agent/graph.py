@@ -36,14 +36,11 @@ from citewise.agent.state import (
     ReviewReason,
     SelfCheck,
 )
+from citewise.frameworks import DEFAULT_FRAMEWORK, Framework, get_framework
 from citewise.models import Completion, ModelOutputError, ModelRouter
 
 log = logging.getLogger(__name__)
 
-DECLINED_ANSWER = (
-    "I can only answer questions about FastAPI, using its documentation and closed "
-    "GitHub issues. Try asking about routing, dependencies, validation or deployment."
-)
 REJECTED_ANSWER = (
     "I couldn't find an answer I'm confident in, and a reviewer agreed it shouldn't be "
     "sent as is. The FastAPI GitHub Discussions are the best place to ask next."
@@ -104,8 +101,12 @@ def _usage(step: str, completions: list[Completion]) -> list[dict]:
 # Routing ----------------------------------------------------------------------
 
 
+def framework_of(state: AgentState) -> Framework:
+    return get_framework(state.get("framework") or DEFAULT_FRAMEWORK)
+
+
 def route_after_classify(state: AgentState) -> str:
-    return "retrieve" if state["category"] == "fastapi" else "finalize"
+    return "retrieve" if state["category"] == "in_scope" else "finalize"
 
 
 def route_after_retrieve(state: AgentState) -> str:
@@ -137,7 +138,7 @@ def build_graph(
         try:
             result, completions = router.complete_json(
                 "fast",
-                system=prompts.CLASSIFY_SYSTEM,
+                system=prompts.classify_system(framework_of(state)),
                 prompt=prompts.classify_prompt(question),
                 schema=Classification,
                 max_tokens=config.classify_max_tokens,
@@ -145,7 +146,7 @@ def build_graph(
         except ModelOutputError as error:
             # Routing is not worth failing a run over: search with the raw question.
             log.warning("classify output unusable (%s); treating the question as in scope", error)
-            return {"category": "fastapi", "search_query": question}
+            return {"category": "in_scope", "search_query": question}
         return {
             "category": result.category,
             "search_query": result.search_query.strip() or question,
@@ -153,7 +154,9 @@ def build_graph(
         }
 
     def retrieve(state: AgentState) -> dict:
-        passages = retriever.retrieve(state.get("search_query") or state["question"])
+        passages = retriever.retrieve(
+            state.get("search_query") or state["question"], framework_of(state).key
+        )
         return {
             "passages": passages,
             "review_reasons": [] if passages else ["no_passages"],
@@ -162,7 +165,7 @@ def build_graph(
     def draft(state: AgentState) -> dict:
         result, completions = router.complete_json(
             "answer",
-            system=prompts.DRAFT_SYSTEM,
+            system=prompts.draft_system(framework_of(state)),
             prompt=prompts.draft_prompt(state["question"], state["passages"]),
             schema=Draft,
             max_tokens=config.draft_max_tokens,
@@ -191,7 +194,7 @@ def build_graph(
         try:
             result, completions = router.complete_json(
                 "fast",
-                system=prompts.CHECK_SYSTEM,
+                system=prompts.check_system(framework_of(state)),
                 prompt=prompts.check_prompt(state["question"], state["passages"], state["draft"]),
                 schema=SelfCheck,
                 max_tokens=config.check_max_tokens,
@@ -215,6 +218,7 @@ def build_graph(
         # node does no I/O: it only builds the request and reads the decision.
         request = {
             "question": state["question"],
+            "framework": framework_of(state).key,
             "draft": state.get("draft", ""),
             "citations": state.get("citations", []),
             "passages": state.get("passages", []),
@@ -226,7 +230,8 @@ def build_graph(
 
     def finalize(state: AgentState) -> dict:
         if state.get("category") == "off_topic":
-            return {"status": "declined", "answer": DECLINED_ANSWER, "citations": []}
+            answer = prompts.declined_answer(framework_of(state))
+            return {"status": "declined", "answer": answer, "citations": []}
 
         review = state.get("review")
         if review is None:

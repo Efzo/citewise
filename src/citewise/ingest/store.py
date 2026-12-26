@@ -21,6 +21,7 @@ class DocumentRecord:
     url: str
     chunks: list[Chunk]
     metadata: dict = field(default_factory=dict)
+    framework: str = "fastapi"
 
     @property
     def content_hash(self) -> str:
@@ -42,8 +43,9 @@ def upsert_document(conn: psycopg.Connection, record: DocumentRecord) -> tuple[i
     """
     with conn.transaction():
         existing = conn.execute(
-            "SELECT id, content_hash FROM documents WHERE source = %s AND external_id = %s",
-            (record.source, record.external_id),
+            "SELECT id, content_hash FROM documents "
+            "WHERE framework = %s AND source = %s AND external_id = %s",
+            (record.framework, record.source, record.external_id),
         ).fetchone()
 
         if existing and existing["content_hash"] == record.content_hash:
@@ -74,11 +76,13 @@ def upsert_document(conn: psycopg.Connection, record: DocumentRecord) -> tuple[i
         else:
             document_id = conn.execute(
                 """
-                INSERT INTO documents (source, external_id, title, url, content_hash, metadata)
-                VALUES (%s, %s, %s, %s, %s, %s)
+                INSERT INTO documents
+                    (framework, source, external_id, title, url, content_hash, metadata)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
                 (
+                    record.framework,
                     record.source,
                     record.external_id,
                     record.title,
@@ -92,13 +96,14 @@ def upsert_document(conn: psycopg.Connection, record: DocumentRecord) -> tuple[i
         with conn.cursor() as cur:
             cur.executemany(
                 """
-                INSERT INTO chunks (document_id, chunk_index, heading_path, heading,
-                                    anchor, content, token_estimate)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO chunks (document_id, framework, chunk_index, heading_path,
+                                    heading, anchor, content, token_estimate)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 [
                     (
                         document_id,
+                        record.framework,
                         chunk.index,
                         chunk.heading_path,
                         chunk.heading,
@@ -138,12 +143,14 @@ def upsert_issue_row(conn: psycopg.Connection, document_id: int, issue: Issue) -
     )
 
 
-def delete_missing_docs(conn: psycopg.Connection, seen_external_ids: set[str]) -> int:
-    """Remove docs pages that no longer exist upstream (renamed or deleted)."""
+def delete_missing_docs(
+    conn: psycopg.Connection, seen_external_ids: set[str], framework: str = "fastapi"
+) -> int:
+    """Remove a framework's docs pages that no longer exist upstream (renamed or deleted)."""
     with conn.transaction():
         rows = conn.execute(
-            "DELETE FROM documents WHERE source = 'docs' AND NOT (external_id = ANY(%s)) "
-            "RETURNING id",
-            (list(seen_external_ids),),
+            "DELETE FROM documents WHERE framework = %s AND source = 'docs' "
+            "AND NOT (external_id = ANY(%s)) RETURNING id",
+            (framework, list(seen_external_ids)),
         ).fetchall()
     return len(rows)

@@ -24,7 +24,8 @@ from citewise.agent.runtime import build_agent_service
 from citewise.config import get_settings
 from citewise.db import apply_migrations, connect, open_pool
 from citewise.embeddings import get_embedder
-from citewise.ingest import docs as docs_source
+from citewise.frameworks import DEFAULT_FRAMEWORK, FRAMEWORKS, get_framework
+from citewise.ingest import sources
 from citewise.ingest.issues import GitHubClient
 from citewise.ingest.pipeline import embed_pending, ingest_docs, ingest_issues
 from citewise.retrieval import hybrid_search
@@ -37,22 +38,27 @@ def cmd_migrate(args: argparse.Namespace) -> None:
 
 def cmd_ingest_docs(args: argparse.Namespace) -> None:
     settings = get_settings()
-    cleanup = None
-    if args.path:
-        repo_root, commit = Path(args.path), None
-    else:
-        print(f"cloning docs from {settings.fastapi_repo}@{args.ref} ...")
-        repo_root, commit = docs_source.checkout_docs(settings.fastapi_repo, args.ref)
-        cleanup = repo_root
-    try:
-        with connect(settings.require_database_url()) as conn:
-            report = ingest_docs(
-                conn, repo_root, commit=commit, lang=args.lang, base_url=settings.docs_base_url
-            )
-        print(f"docs: {report}")
-    finally:
-        if cleanup:
-            shutil.rmtree(cleanup, ignore_errors=True)
+    keys = list(FRAMEWORKS) if args.framework == "all" else [args.framework]
+    if args.path and len(keys) > 1:
+        raise ValueError("--path needs a single --framework")
+    database_url = settings.require_database_url()
+    for key in keys:
+        framework = get_framework(key)
+        cleanup = None
+        if args.path:
+            repo_root, commit = Path(args.path), None
+        else:
+            ref = args.ref or framework.docs.ref
+            print(f"{framework.name}: cloning docs from {framework.docs.repo}@{ref} ...")
+            repo_root, commit = sources.checkout(framework, ref)
+            cleanup = repo_root
+        try:
+            with connect(database_url) as conn:
+                report = ingest_docs(conn, repo_root, framework=framework, commit=commit)
+            print(f"{framework.name} docs: {report}")
+        finally:
+            if cleanup:
+                shutil.rmtree(cleanup, ignore_errors=True)
 
 
 def cmd_ingest_issues(args: argparse.Namespace) -> None:
@@ -85,7 +91,14 @@ def cmd_search(args: argparse.Namespace) -> None:
     settings = get_settings()
     [embedding] = get_embedder(settings).embed([args.query])
     with connect(settings.require_database_url()) as conn:
-        hits = hybrid_search(conn, args.query, embedding, limit=args.limit, source=args.source)
+        hits = hybrid_search(
+            conn,
+            args.query,
+            embedding,
+            limit=args.limit,
+            source=args.source,
+            framework=args.framework,
+        )
     for rank, hit in enumerate(hits, start=1):
         print(
             f"{rank:>2}. [{hit.source}] {hit.heading or hit.title}\n"
@@ -99,16 +112,16 @@ def cmd_stats(args: argparse.Namespace) -> None:
     with connect(get_settings().require_database_url()) as conn:
         rows = conn.execute(
             """
-            SELECT d.source, count(DISTINCT d.id) AS documents, count(c.id) AS chunks,
-                   count(c.embedding) AS embedded
+            SELECT d.framework, d.source, count(DISTINCT d.id) AS documents,
+                   count(c.id) AS chunks, count(c.embedding) AS embedded
             FROM documents d LEFT JOIN chunks c ON c.document_id = d.id
-            GROUP BY d.source ORDER BY d.source
+            GROUP BY d.framework, d.source ORDER BY d.framework, d.source
             """
         ).fetchall()
     for row in rows:
         print(
-            f"{row['source']:<6} documents={row['documents']} chunks={row['chunks']} "
-            f"embedded={row['embedded']}"
+            f"{row['framework']:<12} {row['source']:<6} documents={row['documents']} "
+            f"chunks={row['chunks']} embedded={row['embedded']}"
         )
 
 
@@ -132,7 +145,14 @@ def _print_result(result: RunResult) -> None:
 
 
 def cmd_ask(args: argparse.Namespace) -> None:
-    _with_agent(lambda agent: _print_result(agent.ask(args.question)))
+    _with_agent(lambda agent: _print_result(agent.ask(args.question, args.framework)))
+
+
+def cmd_frameworks(args: argparse.Namespace) -> None:
+    for framework in FRAMEWORKS.values():
+        print(
+            f"{framework.key:<12} {framework.name:<12} {framework.docs.repo}@{framework.docs.ref}"
+        )
 
 
 def cmd_reviews(args: argparse.Namespace) -> None:
@@ -167,11 +187,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     commands.add_parser("migrate", help="apply database migrations").set_defaults(func=cmd_migrate)
 
-    docs = commands.add_parser("ingest-docs", help="load the FastAPI documentation")
-    docs.add_argument("--path", help="a local FastAPI checkout (skips cloning)")
-    docs.add_argument("--ref", default="master", help="branch or tag to clone")
-    docs.add_argument("--lang", default="en")
+    choices = [*FRAMEWORKS]
+    docs = commands.add_parser("ingest-docs", help="load a framework's documentation")
+    docs.add_argument(
+        "--framework",
+        default=DEFAULT_FRAMEWORK,
+        choices=[*choices, "all"],
+        help="which framework's docs to load (default: fastapi)",
+    )
+    docs.add_argument("--path", help="a local checkout of the docs repo (skips cloning)")
+    docs.add_argument("--ref", help="branch or tag to clone (default: the framework's own)")
     docs.set_defaults(func=cmd_ingest_docs)
+
+    commands.add_parser("frameworks", help="list the frameworks Citewise knows").set_defaults(
+        func=cmd_frameworks
+    )
 
     issues = commands.add_parser("ingest-issues", help="load closed FastAPI issues")
     issues.add_argument("--max-issues", type=int, default=500)
@@ -188,12 +218,14 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=8)
     search.add_argument("--source", choices=["docs", "issue"])
+    search.add_argument("--framework", default=DEFAULT_FRAMEWORK, choices=choices)
     search.set_defaults(func=cmd_search)
 
     commands.add_parser("stats", help="count documents and chunks").set_defaults(func=cmd_stats)
 
     ask = commands.add_parser("ask", help="ask the agent a question")
     ask.add_argument("question")
+    ask.add_argument("--framework", default=DEFAULT_FRAMEWORK, choices=choices)
     ask.set_defaults(func=cmd_ask)
 
     reviews = commands.add_parser("reviews", help="list the human review queue")

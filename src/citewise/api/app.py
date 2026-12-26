@@ -19,7 +19,7 @@ import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from citewise import __version__
 from citewise.agent import (
@@ -36,6 +36,7 @@ from citewise.api.ratelimit import RateLimiter, client_key
 from citewise.config import Settings, get_settings
 from citewise.db import connect, open_pool
 from citewise.embeddings import get_embedder
+from citewise.frameworks import DEFAULT_FRAMEWORK, FRAMEWORKS, get_framework
 from citewise.models import ModelOutputError
 from citewise.retrieval import hybrid_search
 
@@ -55,7 +56,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="Citewise",
     version=__version__,
-    summary="Cited, evaluated answers to FastAPI questions from the docs and closed issues.",
+    summary="Cited, self-checked answers from official framework docs, with human review.",
     lifespan=lifespan,
 )
 
@@ -133,10 +134,60 @@ def ready(settings: SettingsDep) -> JSONResponse:
     )
 
 
+def _known_framework(key: str) -> str:
+    return get_framework(key).key  # ValueError becomes a 422
+
+
+FrameworkKey = Annotated[
+    str,
+    AfterValidator(_known_framework),
+    Field(description=f"One of: {', '.join(FRAMEWORKS)}."),
+]
+
+
+class FrameworkInfo(BaseModel):
+    key: str
+    name: str
+    language: str
+    sources: str
+    examples: list[str]
+    indexed_chunks: int | None = Field(
+        description="Embedded passages for this framework, or null if the database is unreachable."
+    )
+
+
+@app.get("/v1/frameworks", response_model=list[FrameworkInfo], tags=["retrieval"])
+def list_frameworks(settings: SettingsDep) -> list[FrameworkInfo]:
+    """The frameworks Citewise knows, with how many passages of each are searchable."""
+    counts: dict[str, int] | None = None
+    if settings.database_url:
+        try:
+            with connect(settings.database_url, register_vector_type=False) as conn:
+                rows = conn.execute(
+                    "SELECT framework, count(*) AS n FROM chunks "
+                    "WHERE embedding IS NOT NULL GROUP BY framework"
+                ).fetchall()
+            counts = {row["framework"]: row["n"] for row in rows}
+        except psycopg.Error as error:
+            log.warning("could not count indexed chunks: %s", type(error).__name__)
+    return [
+        FrameworkInfo(
+            key=framework.key,
+            name=framework.name,
+            language=framework.language,
+            sources=framework.sources_label,
+            examples=list(framework.examples),
+            indexed_chunks=None if counts is None else counts.get(framework.key, 0),
+        )
+        for framework in FRAMEWORKS.values()
+    ]
+
+
 class SearchRequest(BaseModel):
     query: str = Field(min_length=3, max_length=2000)
     limit: int = Field(default=8, ge=1, le=50)
     source: Literal["docs", "issue"] | None = None
+    framework: FrameworkKey = DEFAULT_FRAMEWORK
 
 
 class Citation(BaseModel):
@@ -164,7 +215,12 @@ def search(request: SearchRequest, settings: SettingsDep) -> SearchResponse:
     [embedding] = embedder.embed([request.query])
     with connect(settings.database_url) as conn:
         hits = hybrid_search(
-            conn, request.query, embedding, limit=request.limit, source=request.source
+            conn,
+            request.query,
+            embedding,
+            limit=request.limit,
+            source=request.source,
+            framework=request.framework,
         )
     return SearchResponse(
         query=request.query,
@@ -260,6 +316,7 @@ def require_reviewer(
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=3, max_length=2000)
+    framework: FrameworkKey = DEFAULT_FRAMEWORK
 
 
 class AnswerCitation(BaseModel):
@@ -280,6 +337,7 @@ class AskResponse(BaseModel):
     confidence: float | None = Field(
         default=None, description="The self-check's confidence from 0 to 1, if it ran."
     )
+    framework: str = DEFAULT_FRAMEWORK
 
     @classmethod
     def from_result(cls, result: RunResult) -> "AskResponse":
@@ -288,6 +346,7 @@ class AskResponse(BaseModel):
 
 class ReviewSummary(BaseModel):
     thread_id: str
+    framework: str
     question: str
     reasons: list[str]
     status: str
@@ -299,6 +358,7 @@ class ReviewSummary(BaseModel):
     def from_record(cls, record: ReviewRecord) -> "ReviewSummary":
         return cls(
             thread_id=record.thread_id,
+            framework=record.framework,
             question=record.question,
             reasons=record.reasons,
             status=record.status,
@@ -334,7 +394,7 @@ class ReviewDetail(ReviewSummary):
 def ask(request: AskRequest, agent: AgentDep) -> AskResponse:
     """Answer a question with citations, or hold the answer for human review."""
     try:
-        result = agent.ask(request.question)
+        result = agent.ask(request.question, request.framework)
     except ModelOutputError as error:
         log.warning("model output unusable: %s", error)
         raise HTTPException(

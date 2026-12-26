@@ -1,7 +1,7 @@
 [project]
 name = "citewise"
 version = "0.1.0"
-description = "A cited, evaluated support agent that answers FastAPI questions from the docs and closed GitHub issues."
+description = "A cited, evaluated support agent that answers developer questions from official framework docs."
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "Efosa Ojomo" }]
