@@ -204,6 +204,7 @@ The agent needs a key for the provider in `ANSWER_MODEL` and `FAST_MODEL` (Anthr
 | `citewise search QUERY [--framework KEY] [--source docs\|issue]` | Prints fused results with their vector and keyword ranks. |
 | `citewise stats` | Counts documents, chunks and embedded chunks per framework and source. |
 | `citewise ask QUESTION [--framework KEY]` | Runs the agent and prints the answer, its citations and the tokens used. |
+| `citewise examples [--framework KEY\|all] [--limit N]` | Asks each framework's example questions (the page's suggestions) and prints whether each was answered or held, with the self-check's confidence. A quick check after changing a prompt. |
 | `citewise reviews [--status S]` | Lists the review queue. |
 | `citewise review THREAD approve\|edit\|reject [--answer TEXT]` | Decides a paused answer and prints the final result. |
 
