@@ -44,8 +44,9 @@ class Settings(BaseSettings):
     ask_rate_limit_per_hour: int = 20
 
     github_token: SecretStr | None = None
+    # Where `citewise ingest-issues` reads closed issues from. Docs sources for
+    # every framework live in citewise/frameworks.py.
     fastapi_repo: str = "fastapi/fastapi"
-    docs_base_url: str = "https://fastapi.tiangolo.com/"
 
     def require_database_url(self) -> str:
         if not self.database_url:

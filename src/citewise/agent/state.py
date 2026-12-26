@@ -11,7 +11,7 @@ from typing import Annotated, Literal, TypedDict
 
 from pydantic import BaseModel, Field, model_validator
 
-Category = Literal["fastapi", "off_topic"]
+Category = Literal["in_scope", "off_topic"]
 
 # Final outcomes of a run. "pending_review" is not stored in the graph state;
 # the service reports it while the graph is paused at the review interrupt.
@@ -51,6 +51,7 @@ class Citation(TypedDict):
 class AgentState(TypedDict, total=False):
     # input
     question: str
+    framework: str  # a key of citewise.frameworks.FRAMEWORKS
     # classify
     category: Category
     search_query: str

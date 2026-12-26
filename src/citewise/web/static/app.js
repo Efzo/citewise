@@ -1,6 +1,6 @@
 // Citewise question page. Plain JavaScript, no build step, no third-party code.
-// Talks only to this origin: POST /v1/ask to ask, GET /v1/ask/{id} to follow a held answer,
-// and GET /health/ready for the size of the index.
+// Talks only to this origin: GET /v1/frameworks for the picker, POST /v1/ask to ask, and
+// GET /v1/ask/{id} to follow a held answer.
 // Everything from the server is escaped before it reaches the page.
 
 "use strict";
@@ -9,7 +9,7 @@ const STATUS = {
   answered: { label: "Answered", tone: "ok" },
   approved: { label: "Approved by a reviewer", tone: "ok" },
   edited: { label: "Edited by a reviewer", tone: "ok" },
-  declined: { label: "Outside FastAPI", tone: "" },
+  declined: { label: "Outside this framework", tone: "" },
   rejected: { label: "Not sent", tone: "bad" },
   pending_review: { label: "Held for review", tone: "warn" },
   working: { label: "Working", tone: "" },
@@ -44,6 +44,37 @@ const textarea = document.getElementById("question");
 const button = document.getElementById("ask-button");
 const resultEl = document.getElementById("result");
 const pipelineEl = document.getElementById("pipeline");
+const frameworkSelect = document.getElementById("framework");
+const examplesEl = document.querySelector(".examples");
+
+// Filled from /v1/frameworks; FastAPI is known before that answers.
+let frameworks = {
+  fastapi: {
+    key: "fastapi",
+    name: "FastAPI",
+    sources: "official docs and closed GitHub issues",
+    examples: [...document.querySelectorAll(".chip")].map((chip) => chip.textContent.trim()),
+    indexed_chunks: null,
+  },
+};
+
+function currentFramework() {
+  return frameworks[frameworkSelect.value] ?? frameworks.fastapi;
+}
+
+const NAMES = {
+  fastapi: "FastAPI",
+  nestjs: "NestJS",
+  nextjs: "Next.js",
+  typescript: "TypeScript",
+  "spring-boot": "Spring Boot",
+  django: "Django",
+  flask: "Flask",
+};
+
+function frameworkName(key) {
+  return frameworks[key]?.name ?? NAMES[key] ?? key ?? "this framework";
+}
 
 let pollTimer = null;
 let estimateTimers = [];
@@ -224,7 +255,7 @@ function settlePipeline(result) {
   const skip = (...names) => names.forEach((n) => setStage(n, "skipped", "Skipped"));
 
   if (result.status === "declined") {
-    setStage("classify", "flagged", "Not about FastAPI");
+    setStage("classify", "flagged", `Not about ${frameworkName(result.framework)}`);
     skip("retrieve", "draft", "check");
   } else {
     setStage("classify", "done", "In scope");
@@ -269,12 +300,14 @@ function show(html) {
   resultEl.hidden = false;
 }
 
-function head(status, question) {
-  const meta = STATUS[status] ?? { label: status, tone: "" };
+function head(status, question, framework) {
+  const meta = { ...(STATUS[status] ?? { label: status, tone: "" }) };
+  if (status === "declined" && framework) meta.label = `Outside ${frameworkName(framework)}`;
+  const tag = framework ? `<span class="fw-tag">${escapeHtml(frameworkName(framework))}</span>` : "";
   const asked = question
     ? `<p class="asked"><b>Question</b>${escapeHtml(question)}</p>`
     : `<p class="asked"><b>Shared answer</b></p>`;
-  return `<div class="result-head">${asked}<span class="badge ${meta.tone}">${escapeHtml(meta.label)}</span></div>`;
+  return `<div class="result-head">${asked}<span class="head-right">${tag}<span class="badge ${meta.tone}">${escapeHtml(meta.label)}</span></span></div>`;
 }
 
 function sourcesHtml(citations) {
@@ -319,7 +352,7 @@ function statsHtml(result, elapsedMs) {
 function renderResult(result, question, elapsedMs = 0) {
   stopPolling();
   settlePipeline(result);
-  setRunInUrl(result.thread_id);
+  setRunInUrl(result.thread_id, result.framework);
   if (result.status === "pending_review") {
     renderPending(result, question);
     return;
@@ -327,7 +360,7 @@ function renderResult(result, question, elapsedMs = 0) {
   const cited = new Set(result.citations.map((c) => Number(c.number)));
   const sources = sourcesHtml(result.citations);
   show(
-    head(result.status, question) +
+    head(result.status, question, result.framework) +
       `<div class="result-body ${sources ? "" : "single"}">
         <div class="answer-col">
           <div class="answer">${renderMarkdown(result.answer, cited)}</div>
@@ -352,7 +385,7 @@ function renderPending(result, question, note = "") {
     ? "Citewise couldn't find a grounded answer, so a person will take a look."
     : "Citewise drafted an answer but won't show it until a person checks it.";
   show(
-    head("pending_review", question) +
+    head("pending_review", question, result.framework) +
       `<div class="notice">
         <p class="notice-title">${title}</p>
         <p>A reviewer will answer, correct or reject it. This page checks back on its own.</p>
@@ -381,9 +414,9 @@ function renderError(title, detail) {
   );
 }
 
-function renderLoading(question, caption) {
+function renderLoading(question, caption, framework) {
   show(
-    head("working", question) +
+    head("working", question, framework) +
       `<div class="skeleton" aria-busy="true">
         <div class="skeleton-line"></div>
         <div class="skeleton-line"></div>
@@ -433,7 +466,12 @@ async function ask(question) {
   stopPolling();
   setBusy(true);
   startEstimate();
-  renderLoading(question, "Searching the docs and issues, drafting a cited answer and checking it. This usually takes 15 to 40 seconds.");
+  const framework = currentFramework();
+  renderLoading(
+    question,
+    `Searching the ${framework.name} ${framework.sources}, drafting a cited answer and checking it. This usually takes 15 to 40 seconds.`,
+    framework.key,
+  );
   resultEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
   const started = performance.now();
   const controller = new AbortController();
@@ -442,7 +480,7 @@ async function ask(question) {
     const response = await fetch("/v1/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question }),
+      body: JSON.stringify({ question, framework: framework.key }),
       signal: controller.signal,
     });
     if (!response.ok) {
@@ -505,9 +543,10 @@ function setBusy(busy) {
   button.querySelector(".button-label").textContent = busy ? "Working…" : "Ask";
 }
 
-function setRunInUrl(threadId) {
+function setRunInUrl(threadId, framework) {
   const url = new URL(window.location.href);
   url.searchParams.set("run", threadId);
+  if (framework) url.searchParams.set("fw", framework);
   url.hash = "";
   window.history.replaceState(null, "", url);
 }
@@ -533,18 +572,71 @@ async function copyText(text, buttonEl) {
   }, 1500);
 }
 
-async function showIndexSize() {
+// Framework picker -----------------------------------------------------------------
+
+function renderExamples(framework) {
+  for (const chip of examplesEl.querySelectorAll(".chip")) chip.remove();
+  for (const example of framework.examples) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chip";
+    chip.textContent = example;
+    examplesEl.append(chip);
+  }
+}
+
+function applyFramework(key, { remember = true } = {}) {
+  if (!frameworks[key]) key = "fastapi";
+  frameworkSelect.value = key;
+  const framework = frameworks[key];
   const stat = document.getElementById("index-stat");
-  if (!stat) return;
+  stat.textContent = framework.indexed_chunks
+    ? `${Number(framework.indexed_chunks).toLocaleString()} ${framework.name} passages indexed`
+    : framework.sources;
+  textarea.placeholder = framework.examples.length
+    ? `Ask a ${framework.name} question, like “${framework.examples[0]}”`
+    : `Ask a ${framework.name} question…`;
+  renderExamples(framework);
+  if (remember) {
+    try {
+      localStorage.setItem("citewise.framework", key);
+    } catch {
+      // storage may be off; the picker still works
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.set("fw", key);
+    window.history.replaceState(null, "", url);
+  }
+}
+
+async function loadFrameworks() {
   try {
-    const response = await fetch("/health/ready");
+    const response = await fetch("/v1/frameworks");
     if (!response.ok) return;
-    const body = await response.json();
-    if (body.embedded_chunks > 0) {
-      stat.textContent = `${Number(body.embedded_chunks).toLocaleString()} passages indexed`;
+    const list = await response.json();
+    // Offer the frameworks whose docs are indexed; FastAPI stays as the fallback.
+    const usable = list.filter((f) => f.indexed_chunks > 0 || f.key === "fastapi");
+    frameworks = Object.fromEntries(usable.map((f) => [f.key, f]));
+    frameworkSelect.innerHTML = usable
+      .map((f) => `<option value="${escapeHtml(f.key)}">${escapeHtml(f.name)}</option>`)
+      .join("");
+    const line = document.getElementById("frameworks-line");
+    if (line && usable.length > 1) {
+      const names = usable.map((f) => f.name);
+      line.textContent = `Answers from the official docs of ${names.slice(0, -1).join(", ")} and ${names.at(-1)}.`;
     }
   } catch {
-    // keep the default label
+    // keep FastAPI only
+  }
+}
+
+function preferredFramework() {
+  const fromUrl = new URLSearchParams(window.location.search).get("fw");
+  if (fromUrl) return fromUrl;
+  try {
+    return localStorage.getItem("citewise.framework") || "fastapi";
+  } catch {
+    return "fastapi";
   }
 }
 
@@ -568,12 +660,14 @@ textarea.addEventListener("keydown", (event) => {
   }
 });
 
-for (const chip of document.querySelectorAll(".chip")) {
-  chip.addEventListener("click", () => {
-    textarea.value = chip.textContent.trim();
-    form.requestSubmit();
-  });
-}
+examplesEl.addEventListener("click", (event) => {
+  const chip = event.target.closest(".chip");
+  if (!chip) return;
+  textarea.value = chip.textContent.trim();
+  form.requestSubmit();
+});
+
+frameworkSelect.addEventListener("change", () => applyFramework(frameworkSelect.value));
 
 resultEl.addEventListener("click", (event) => {
   const copy = event.target.closest("[data-copy]");
@@ -609,7 +703,8 @@ if (!/Mac|iPhone|iPad/.test(navigator.platform)) {
   if (shortcut) shortcut.textContent = "Ctrl↵";
 }
 
-showIndexSize();
+applyFramework(preferredFramework(), { remember: false });
+loadFrameworks().then(() => applyFramework(preferredFramework(), { remember: false }));
 
 const runFromUrl = new URLSearchParams(window.location.search).get("run");
 if (runFromUrl && /^[A-Za-z0-9_-]{1,64}$/.test(runFromUrl)) {
@@ -620,7 +715,9 @@ if (runFromUrl && /^[A-Za-z0-9_-]{1,64}$/.test(runFromUrl)) {
         renderError(...(await describeError(response)));
         return;
       }
-      renderResult(await response.json(), "");
+      const result = await response.json();
+      if (frameworks[result.framework]) applyFramework(result.framework, { remember: false });
+      renderResult(result, "");
     })
     .catch(() => renderError("Couldn't reach Citewise.", "Check your connection and try again."));
 }

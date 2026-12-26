@@ -138,7 +138,7 @@ def test_pending_queue_is_oldest_first(pool):
 
 
 def test_hybrid_retriever_numbers_passages_for_citation(pool, conn, fastapi_repo):
-    ingest_docs(conn, fastapi_repo, base_url="https://fastapi.tiangolo.com/")
+    ingest_docs(conn, fastapi_repo)
     embed_pending(conn, HashEmbedder())
 
     passages = HybridRetriever(pool, HashEmbedder(), top_k=3).retrieve("first steps FastAPI app")

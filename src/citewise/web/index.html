@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Citewise: cited answers to FastAPI questions</title>
+    <title>Citewise: cited answers from official framework docs</title>
     <meta
       name="description"
-      content="Ask a FastAPI question and get an answer cited to the official docs and closed GitHub issues, self-checked by a second model, with uncertain answers held for human review."
+      content="Pick a framework, ask a question, and get an answer cited to its official documentation, self-checked by a second model, with uncertain answers held for human review."
     />
     <meta name="theme-color" content="#0a0e13" />
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
@@ -33,13 +33,13 @@
       <section class="hero wrap">
         <p class="eyebrow">
           <span class="pulse-dot" aria-hidden="true"></span>
-          Retrieval-augmented answers for FastAPI
+          Retrieval-augmented answers from official docs
         </p>
         <h1>Answers you can <span class="gradient-text">check</span>.</h1>
         <p class="lede">
-          Citewise answers from the FastAPI documentation and closed GitHub issues. Every claim
-          links to its source, a second model checks the draft, and answers it isn't sure of go to
-          a person before you see them.
+          Pick your framework and ask. Citewise answers only from that framework's official
+          documentation, every claim links to its source, a second model checks the draft, and
+          answers it isn't sure of go to a person before you see them.
         </p>
         <ul class="trust-row" aria-label="What makes it different">
           <li><span class="trust-icon" aria-hidden="true">[1]</span>Every claim cited</li>
@@ -52,8 +52,14 @@
         <form id="ask-form" class="console" autocomplete="off">
           <div class="console-bar">
             <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span class="scope-pill"><span class="scope-dot" aria-hidden="true"></span>FastAPI</span>
-            <span class="console-meta" id="index-stat">docs + closed issues</span>
+            <label class="scope-pill">
+              <span class="scope-dot" aria-hidden="true"></span>
+              <span class="visually-hidden">Framework</span>
+              <select id="framework" name="framework">
+                <option value="fastapi">FastAPI</option>
+              </select>
+            </label>
+            <span class="console-meta" id="index-stat">official docs + closed issues</span>
           </div>
           <label for="question" class="visually-hidden">Your question</label>
           <textarea
@@ -63,7 +69,7 @@
             minlength="3"
             maxlength="2000"
             required
-            placeholder="Ask anything about FastAPI, like how to run code after the response is sent…"
+            placeholder="Ask a FastAPI question, like how to run code after the response is sent…"
           ></textarea>
           <div class="console-foot">
             <div class="examples" aria-label="Example questions">
@@ -119,16 +125,16 @@
             <span class="how-num">01</span>
             <h3>Classify</h3>
             <p>
-              A fast model decides whether the question is about FastAPI and rewrites it as a
-              search query. Off-topic questions are declined, not guessed at.
+              A fast model decides whether the question is about the framework you picked and
+              rewrites it as a search query. Off-topic questions are declined, not guessed at.
             </p>
           </article>
           <article class="how-card">
             <span class="how-num">02</span>
             <h3>Retrieve</h3>
             <p>
-              Hybrid search runs vector similarity and Postgres full-text search side by side, then
-              fuses the two rankings to find the docs sections and closed issues that matter.
+              Hybrid search runs vector similarity and Postgres full-text search over that
+              framework's docs only, then fuses the two rankings to find the sections that matter.
             </p>
           </article>
           <article class="how-card">
@@ -148,6 +154,10 @@
             </p>
           </article>
         </div>
+        <p class="frameworks-line" id="frameworks-line">
+          Answers from the official docs of FastAPI, NestJS, Next.js, TypeScript, Spring Boot,
+          Django and Flask.
+        </p>
         <ul class="stack" aria-label="Built with">
           <li>FastAPI</li>
           <li>LangGraph</li>

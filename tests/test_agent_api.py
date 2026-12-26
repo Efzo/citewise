@@ -175,3 +175,31 @@ def test_rate_limit_can_be_turned_off():
     client = client_for(agent, ask_rate_limit_per_hour=0)
     for _ in range(3):
         assert client.post("/v1/ask", json={"question": "Weather?"}).status_code == 200
+
+
+def test_ask_scopes_the_run_to_the_chosen_framework():
+    agent, fast, _, retriever = make_agent(fast=[IN_SCOPE, CONFIDENT], answer=[GOOD_DRAFT])
+    body = (
+        client_for(agent)
+        .post("/v1/ask", json={"question": "How do blueprints work?", "framework": "flask"})
+        .json()
+    )
+
+    assert body["framework"] == "flask"
+    assert retriever.frameworks == ["flask"]
+    assert "Flask" in fast.calls[0]["system"]
+
+
+def test_ask_rejects_an_unknown_framework():
+    agent, *_ = make_agent(fast=[])
+    response = client_for(agent).post(
+        "/v1/ask", json={"question": "How do I route?", "framework": "cobol"}
+    )
+    assert response.status_code == 422
+
+
+def test_frameworks_are_listed_without_a_database():
+    body = client_for(make_agent(fast=[])[0]).get("/v1/frameworks").json()
+    keys = [row["key"] for row in body]
+    assert keys[0] == "fastapi" and "spring-boot" in keys
+    assert all(row["indexed_chunks"] is None for row in body)

@@ -6,14 +6,14 @@ from langgraph.types import Command
 from pydantic import ValidationError
 
 from citewise.agent.graph import (
-    DECLINED_ANSWER,
     REJECTED_ANSWER,
     AgentConfig,
     build_citations,
     build_graph,
     cited_numbers,
 )
-from citewise.agent.prompts import MAX_PASSAGE_CHARS, format_passages
+from citewise.agent.prompts import MAX_PASSAGE_CHARS, declined_answer, format_passages
+from citewise.frameworks import get_framework
 from citewise.models import ModelRouter
 from tests.fakes import (
     CONFIDENT,
@@ -93,7 +93,7 @@ def test_off_topic_question_is_declined_without_retrieval():
     _, output, _, answer, retriever = run(fast=[OFF_TOPIC])
 
     assert output["status"] == "declined"
-    assert output["answer"] == DECLINED_ANSWER
+    assert output["answer"] == declined_answer(get_framework("fastapi"))
     assert retriever.queries == []
     assert answer.calls == []
 
@@ -171,7 +171,16 @@ def test_review_request_carries_what_a_reviewer_needs():
     graph, _, _, _, _ = run(fast=[IN_SCOPE, UNSURE], answer=[GOOD_DRAFT])
     [pending] = graph.get_state(CONFIG).interrupts
 
-    assert set(pending.value) == {"question", "draft", "citations", "passages", "check", "reasons"}
+    assert set(pending.value) == {
+        "question",
+        "framework",
+        "draft",
+        "citations",
+        "passages",
+        "check",
+        "reasons",
+    }
+    assert pending.value["framework"] == "fastapi"
     assert pending.value["draft"] == GOOD_DRAFT["answer"]
     assert pending.value["passages"] == PASSAGES
 

@@ -15,7 +15,7 @@ from citewise.retrieval import SearchHit, hybrid_search
 
 
 class Retriever(Protocol):
-    def retrieve(self, query: str) -> list[Passage]: ...
+    def retrieve(self, query: str, framework: str = "fastapi") -> list[Passage]: ...
 
 
 def to_passages(hits: list[SearchHit]) -> list[Passage]:
@@ -41,8 +41,8 @@ class HybridRetriever:
         self._embedder = embedder
         self._top_k = top_k
 
-    def retrieve(self, query: str) -> list[Passage]:
+    def retrieve(self, query: str, framework: str = "fastapi") -> list[Passage]:
         [embedding] = self._embedder.embed([query])
         with self._pool.connection() as conn:
-            hits = hybrid_search(conn, query, embedding, limit=self._top_k)
+            hits = hybrid_search(conn, query, embedding, limit=self._top_k, framework=framework)
         return to_passages(hits)

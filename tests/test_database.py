@@ -179,3 +179,35 @@ def test_search_endpoint_and_readiness(loaded, database_url):
         assert response.json()["results"][0]["url"].endswith("#issuecomment-555")
     finally:
         app.dependency_overrides.clear()
+
+
+def test_each_framework_keeps_its_own_documents(conn):
+    for framework in ("fastapi", "flask"):
+        record = DocumentRecord(
+            source="docs",
+            external_id="index.md",  # the same path in two frameworks
+            title=f"{framework} home",
+            url=f"https://{framework}.example/",
+            chunks=chunk_markdown(f"# Home\n\nRouting requests to views in {framework}."),
+            framework=framework,
+        )
+        assert upsert_document(conn, record)[1] == "inserted"
+    embed_pending(conn, HashEmbedder())
+
+    query = "routing requests to views"
+    [embedding] = HashEmbedder().embed([query])
+    hits = hybrid_search(conn, query, embedding, framework="flask")
+    assert hits and {hit.framework for hit in hits} == {"flask"}
+    assert hybrid_search(conn, query, embedding, framework="django") == []
+
+
+def test_frameworks_endpoint_counts_indexed_passages(loaded, database_url):
+    settings = Settings(_env_file=None, database_url=database_url, embedding_provider="hash")
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        body = TestClient(app).get("/v1/frameworks").json()
+    finally:
+        app.dependency_overrides.clear()
+    counts = {row["key"]: row["indexed_chunks"] for row in body}
+    assert counts["fastapi"] > 0
+    assert counts["django"] == 0

@@ -1,6 +1,6 @@
 # Citewise
 
-**Cited, evaluated answers to FastAPI questions.** Citewise is a support agent that answers developer questions from the [FastAPI documentation](https://fastapi.tiangolo.com/) and FastAPI's closed GitHub issues. Every claim links to the passage it came from, answers the agent is unsure about go to a human reviewer, and an evaluation harness blocks any change that makes the answers worse.
+**Cited, evaluated answers from official framework docs.** Citewise is a support agent for developers: pick a framework (FastAPI, NestJS, Next.js, TypeScript, Spring Boot, Django or Flask), ask a question, and get an answer drawn only from that framework's official documentation (plus closed GitHub issues for FastAPI). Every claim links to the passage it came from, answers the agent is unsure about go to a human reviewer, and an evaluation harness blocks any change that makes the answers worse.
 
 > **Status:** week 2 of 6. Retrieval (week 1) and the LangGraph agent with human review (week 2) are in place; the evaluation harness is next. See the [roadmap](#roadmap).
 
@@ -118,9 +118,27 @@ Set `REVIEW_API_TOKEN` before deploying anywhere public: the review endpoints th
 | `GET /v1/reviews/{thread_id}` | One review with its draft, passages and self-check. |
 | `POST /v1/reviews/{thread_id}/decision` | `approve`, `edit` (with `answer`) or `reject`. Resumes the run. |
 
+## Frameworks
+
+Each framework is an entry in `src/citewise/frameworks.py`: its docs repository and branch, the paths to check out, where the published docs live, a line that tells the classifier what's in scope, and example questions for the page. Every document and chunk carries its framework (`db/migrations/0003_frameworks.sql`), retrieval searches one framework at a time, and the classify, draft and self-check prompts are written for the framework that was asked about. A question about another framework is declined rather than answered from the wrong docs.
+
+| Framework | Docs source | Format | Chunks (Dec 2026) |
+| --- | --- | --- | --- |
+| FastAPI | `fastapi/fastapi` docs + closed issues | MkDocs markdown | about 1,500 |
+| NestJS | `nestjs/docs.nestjs.com` | markdown with `@@filename` markers; URLs read from the site's Angular routes | about 3,800 |
+| Next.js | `vercel/next.js` `docs/` | MDX (components stripped, TypeScript twin of each switcher kept) | about 3,800 |
+| TypeScript | `microsoft/TypeScript-Website` | markdown with twoslash code; URLs from each page's permalink | about 2,000 |
+| Spring Boot | `spring-projects/spring-boot` Antora docs | AsciiDoc; `include-code::` examples resolved from the docs' Java sources | about 1,300 |
+| Django | `django/django` `stable/6.1.x` `docs/` | reStructuredText (release notes and internals skipped) | about 4,500 |
+| Flask | `pallets/flask` `stable` `docs/` | reStructuredText | about 400 |
+
+The readers in `ingest/sources.py` turn each repository into pages, and `ingest/markup.py` converts reStructuredText, AsciiDoc and MDX into the markdown the chunker expects. Adding a framework is a registry entry plus, if its docs use a layout no reader handles yet, a reader.
+
+Loading every framework adds roughly 16,000 chunks and about 3.5 million embedding tokens (a few cents with `text-embedding-3-small`), and takes roughly 300 MB of Postgres storage including the vector index.
+
 ## The question page
 
-`GET /` serves a small page where anyone can ask a FastAPI question and read the answer with its numbered sources: docs sections and closed GitHub issues, each a link. When the agent holds an answer for review, the page says so, lists why in plain words, and checks back every 15 seconds; the `?run=<id>` link it puts in the address bar brings a visitor back to the same run later.
+`GET /` serves a small page where anyone can pick a framework, ask a question and read the answer with its numbered sources, each a link to the docs page and section (or the closed issue) it came from. The picker lists the frameworks whose docs are loaded, from `GET /v1/frameworks`. When the agent holds an answer for review, the page says so, lists why in plain words, and checks back every 15 seconds; the `?run=<id>` link it puts in the address bar brings a visitor back to the same run later.
 
 It is plain HTML, CSS and JavaScript in `src/citewise/web/`, served by FastAPI itself. There is no frontend build, and the files ship inside the Python package, so the Vercel deploy picks them up with the API.
 
@@ -160,6 +178,7 @@ make db                       # Postgres 16 + pgvector on localhost:5432
 make migrate                  # create the schema
 
 uv run citewise ingest-docs                    # clone and load the FastAPI docs
+uv run citewise ingest-docs --framework django # or nestjs, nextjs, typescript, spring-boot, flask, all
 uv run citewise ingest-issues --max-issues 500 # load recent closed issues
 uv run citewise embed                          # embed every chunk without an embedding
 uv run citewise stats
@@ -178,12 +197,13 @@ The agent needs a key for the provider in `ANSWER_MODEL` and `FAST_MODEL` (Anthr
 | Command | What it does |
 | --- | --- |
 | `citewise migrate` | Applies pending SQL migrations in order, once each. |
-| `citewise ingest-docs [--path DIR] [--ref REF]` | Loads the docs from a local checkout or a fresh sparse clone; removes pages deleted upstream. |
+| `citewise frameworks` | Lists the frameworks Citewise knows and the docs branch each one reads. |
+| `citewise ingest-docs [--framework KEY\|all] [--path DIR] [--ref REF]` | Loads a framework's docs (FastAPI by default) from a local checkout or a fresh sparse clone; removes pages deleted upstream. |
 | `citewise ingest-issues [--max-issues N] [--since DATE]` | Loads closed issues, newest activity first. |
 | `citewise embed [--batch-size N]` | Embeds chunks that have no embedding, or one from another model. |
-| `citewise search QUERY [--source docs\|issue]` | Prints fused results with their vector and keyword ranks. |
-| `citewise stats` | Counts documents, chunks and embedded chunks per source. |
-| `citewise ask QUESTION` | Runs the agent and prints the answer, its citations and the tokens used. |
+| `citewise search QUERY [--framework KEY] [--source docs\|issue]` | Prints fused results with their vector and keyword ranks. |
+| `citewise stats` | Counts documents, chunks and embedded chunks per framework and source. |
+| `citewise ask QUESTION [--framework KEY]` | Runs the agent and prints the answer, its citations and the tokens used. |
 | `citewise reviews [--status S]` | Lists the review queue. |
 | `citewise review THREAD approve\|edit\|reject [--answer TEXT]` | Decides a paused answer and prints the final result. |
 
@@ -215,12 +235,15 @@ src/citewise/
   db/                    connections, pool, migration runner, SQL migrations
   ingest/
     chunking.py          heading-aware markdown chunker
-    docs.py              FastAPI docs preprocessing and loading
+    docs.py              FastAPI docs preprocessing
+    sources.py           a docs reader per framework, and sparse checkouts
+    markup.py            reStructuredText, AsciiDoc and MDX to markdown
     issues.py            GitHub closed-issue client
     store.py             idempotent document and chunk writes
     pipeline.py          ingest and embed jobs
   retrieval/hybrid.py    vector + keyword search with rank fusion
   embeddings.py          OpenAI and offline hash embedders
+  frameworks.py          the frameworks Citewise answers about, and their docs sources
   cli.py                 `citewise` command
 tests/                   unit tests, plus database tests marked `db`
 ```

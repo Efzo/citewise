@@ -16,8 +16,6 @@ auto-generated API reference are skipped by default.
 
 import html
 import re
-import subprocess
-import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -172,18 +170,3 @@ def iter_pages(
             url=page_url(rel_path, base_url),
             markdown=markdown,
         )
-
-
-def checkout_docs(repo: str, ref: str, dest: Path | None = None) -> tuple[Path, str]:
-    """Shallow, sparse clone of just the docs and code samples. Returns (path, commit sha)."""
-    target = dest or Path(tempfile.mkdtemp(prefix="citewise-docs-"))
-    url = f"https://github.com/{repo}.git"
-
-    def git(*args: str, cwd: Path | None = None) -> str:
-        return subprocess.run(
-            ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
-        ).stdout.strip()
-
-    git("clone", "--depth=1", "--filter=blob:none", "--sparse", "--branch", ref, url, str(target))
-    git("sparse-checkout", "set", "docs/en", "docs_src", cwd=target)
-    return target, git("rev-parse", "HEAD", cwd=target)

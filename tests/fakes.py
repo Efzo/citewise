@@ -35,9 +35,11 @@ class FakeRetriever:
     def __init__(self, passages: list[Passage]) -> None:
         self.passages = passages
         self.queries: list[str] = []
+        self.frameworks: list[str] = []
 
-    def retrieve(self, query: str) -> list[Passage]:
+    def retrieve(self, query: str, framework: str = "fastapi") -> list[Passage]:
         self.queries.append(query)
+        self.frameworks.append(framework)
         return self.passages
 
 
@@ -106,7 +108,7 @@ PASSAGES = [
     passage(2, "Tasks added with add_task run after the response has been sent."),
 ]
 
-IN_SCOPE = {"category": "fastapi", "search_query": "BackgroundTasks run after response"}
+IN_SCOPE = {"category": "in_scope", "search_query": "BackgroundTasks run after response"}
 OFF_TOPIC = {"category": "off_topic", "search_query": "weather"}
 GOOD_DRAFT = {
     "answerable": True,

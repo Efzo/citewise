@@ -10,7 +10,8 @@ import numpy as np
 import psycopg
 
 from citewise.embeddings import Embedder, embedding_input
-from citewise.ingest import docs as docs_source
+from citewise.frameworks import Framework, get_framework
+from citewise.ingest import sources
 from citewise.ingest.chunking import DEFAULT_MAX_TOKENS, chunk_markdown, chunk_sections
 from citewise.ingest.issues import GitHubClient, issue_sections
 from citewise.ingest.store import (
@@ -41,15 +42,16 @@ def ingest_docs(
     conn: psycopg.Connection,
     repo_root: Path,
     *,
+    framework: Framework | None = None,
     commit: str | None = None,
-    lang: str = "en",
-    base_url: str = "https://fastapi.tiangolo.com/",
     max_tokens: int = DEFAULT_MAX_TOKENS,
     prune: bool = True,
 ) -> IngestReport:
+    """Load one framework's documentation checkout (FastAPI by default)."""
+    framework = framework or get_framework("fastapi")
     report = IngestReport()
     seen: set[str] = set()
-    for page in docs_source.iter_pages(repo_root, lang=lang, base_url=base_url):
+    for page in sources.iter_pages(repo_root, framework):
         chunks = chunk_markdown(page.markdown, max_tokens=max_tokens)
         if not chunks:
             continue
@@ -59,7 +61,8 @@ def ingest_docs(
             title=page.title,
             url=page.url,
             chunks=chunks,
-            metadata={"lang": lang, "commit": commit},
+            metadata={"commit": commit, "repo": framework.docs.repo},
+            framework=framework.key,
         )
         _, result = upsert_document(conn, record)
         seen.add(page.rel_path)
@@ -67,7 +70,7 @@ def ingest_docs(
         report.chunks += len(chunks)
         log.debug("%s %s (%d chunks)", result, page.rel_path, len(chunks))
     if prune and seen:
-        report.removed = delete_missing_docs(conn, seen)
+        report.removed = delete_missing_docs(conn, seen, framework=framework.key)
     return report
 
 

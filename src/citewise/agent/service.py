@@ -15,6 +15,7 @@ from langgraph.types import Command
 
 from citewise.agent.reviews import ReviewRecord, ReviewStore
 from citewise.agent.state import ReviewDecision, Status
+from citewise.frameworks import DEFAULT_FRAMEWORK, get_framework
 
 RunStatus = Status | Literal["pending_review"]
 
@@ -35,6 +36,7 @@ class RunResult:
     usage: list[dict] = field(default_factory=list)
     # The self-check's confidence (0 to 1), or None when it didn't run.
     confidence: float | None = None
+    framework: str = DEFAULT_FRAMEWORK
 
 
 class AgentService:
@@ -46,10 +48,14 @@ class AgentService:
     def _config(thread_id: str) -> dict:
         return {"configurable": {"thread_id": thread_id}}
 
-    def ask(self, question: str) -> RunResult:
-        """Run a new question through the graph until it finishes or pauses for review."""
+    def ask(self, question: str, framework: str = DEFAULT_FRAMEWORK) -> RunResult:
+        """Run a new question through the graph until it finishes or pauses for review.
+
+        Raises ``ValueError`` for a framework Citewise doesn't know.
+        """
+        framework = get_framework(framework).key
         thread_id = uuid.uuid4().hex
-        self.graph.invoke({"question": question}, self._config(thread_id))
+        self.graph.invoke({"question": question, "framework": framework}, self._config(thread_id))
         result = self.get(thread_id)
         assert result is not None  # the run we just made always has state
         if result.status == "pending_review":
@@ -64,6 +70,7 @@ class AgentService:
         if not values:
             return None
         confidence = values.get("check", {}).get("confidence")
+        framework = values.get("framework") or DEFAULT_FRAMEWORK
         if snapshot.interrupts:
             return RunResult(
                 thread_id=thread_id,
@@ -73,6 +80,7 @@ class AgentService:
                 review_reasons=values.get("review_reasons", []),
                 usage=values.get("usage", []),
                 confidence=confidence,
+                framework=framework,
             )
         return RunResult(
             thread_id=thread_id,
@@ -82,6 +90,7 @@ class AgentService:
             review_reasons=values.get("review_reasons", []),
             usage=values.get("usage", []),
             confidence=confidence,
+            framework=framework,
         )
 
     def decide(self, thread_id: str, decision: ReviewDecision) -> RunResult:
