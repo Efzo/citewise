@@ -26,6 +26,12 @@ class Settings(BaseSettings):
     fast_model: str = "anthropic:claude-haiku-5-5"
     anthropic_api_key: SecretStr | None = None
     model_timeout_seconds: float = 60.0
+    # Claude "effort" per role (low, medium, high, xhigh, max). Effort sets how much
+    # the model thinks before it replies. Routing and the self-check are quick
+    # judgements, so they run at low effort; empty leaves the model's default.
+    # Ignored for OpenAI models.
+    answer_model_effort: str | None = None
+    fast_model_effort: str | None = "low"
 
     # Agent behaviour.
     retrieval_top_k: int = 6

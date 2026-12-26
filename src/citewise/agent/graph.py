@@ -53,9 +53,13 @@ REJECTED_ANSWER = (
 @dataclass(frozen=True)
 class AgentConfig:
     review_confidence_threshold: float = 0.7
-    draft_max_tokens: int = 1500
-    check_max_tokens: int = 600
-    classify_max_tokens: int = 200
+    # Output token limits per step. They include the model's thinking, which
+    # current Claude models do before every reply, so they are far above the
+    # size of the JSON each step returns. A limit spent on thinking leaves no
+    # reply at all: that is what made every self-check fail at 600.
+    draft_max_tokens: int = 8000
+    check_max_tokens: int = 4000
+    classify_max_tokens: int = 2000
 
 
 # Citation markers -----------------------------------------------------------
@@ -138,9 +142,9 @@ def build_graph(
                 schema=Classification,
                 max_tokens=config.classify_max_tokens,
             )
-        except ModelOutputError:
+        except ModelOutputError as error:
             # Routing is not worth failing a run over: search with the raw question.
-            log.warning("classify output unusable; treating the question as in scope")
+            log.warning("classify output unusable (%s); treating the question as in scope", error)
             return {"category": "fastapi", "search_query": question}
         return {
             "category": result.category,
@@ -193,6 +197,7 @@ def build_graph(
                 max_tokens=config.check_max_tokens,
             )
         except ModelOutputError as error:
+            log.warning("self-check output unusable: %s", error)
             return {"check": {"error": str(error)}, "review_reasons": ["check_failed"]}
 
         if not result.supported or result.unsupported_claims:
