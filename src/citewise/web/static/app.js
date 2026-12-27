@@ -341,18 +341,9 @@ function sourcesHtml(citations) {
   return `<aside class="sources" aria-label="Sources"><p class="sources-title"><span>Sources</span><span>${count}</span></p><ol>${items}</ol></aside>`;
 }
 
-function statsHtml(result, elapsedMs) {
-  const usage = result.usage || [];
-  const parts = [];
+function statsHtml(result) {
   const conf = percent(result.confidence);
-  if (conf) parts.push(`<span>confidence <b>${conf}</b></span>`);
-  if (usage.length) {
-    const tokens = usage.reduce((sum, u) => sum + (u.input_tokens || 0) + (u.output_tokens || 0), 0);
-    parts.push(`<span><b>${usage.length}</b> model ${usage.length === 1 ? "call" : "calls"}</span>`);
-    parts.push(`<span><b>${tokens.toLocaleString()}</b> tokens</span>`);
-  }
-  if (elapsedMs) parts.push(`<span><b>${(elapsedMs / 1000).toFixed(1)}s</b></span>`);
-  return parts.length ? `<span class="stats">${parts.join("")}</span>` : "";
+  return conf ? `<span class="stats"><span>confidence <b>${conf}</b></span></span>` : "";
 }
 
 function switchHtml(result) {
@@ -386,7 +377,7 @@ function renderResult(result, question, elapsedMs = 0) {
           <div class="answer-tools">
             <button type="button" class="tool" data-copy="answer">Copy answer</button>
             <button type="button" class="tool" data-copy="link">Copy link</button>
-            ${statsHtml(result, elapsedMs)}
+            ${statsHtml(result)}
           </div>
         </div>
         ${sources}
