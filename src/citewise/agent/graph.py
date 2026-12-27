@@ -40,6 +40,7 @@ from citewise.frameworks import (
     DEFAULT_FRAMEWORK,
     FRAMEWORKS,
     Framework,
+    expand_query,
     get_framework,
     mentioned_framework,
 )
@@ -168,9 +169,9 @@ def build_graph(
         }
 
     def retrieve(state: AgentState) -> dict:
-        passages = retriever.retrieve(
-            state.get("search_query") or state["question"], framework_of(state).key
-        )
+        framework = framework_of(state)
+        query = expand_query(state.get("search_query") or state["question"], framework)
+        passages = retriever.retrieve(query, framework.key, question=state["question"])
         return {
             "passages": passages,
             "review_reasons": [] if passages else ["no_passages"],
