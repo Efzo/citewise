@@ -148,6 +148,28 @@ def cmd_ask(args: argparse.Namespace) -> None:
     _with_agent(lambda agent: _print_result(agent.ask(args.question, args.framework)))
 
 
+def cmd_examples(args: argparse.Namespace) -> None:
+    """Ask each framework's example questions and show how the self-check judged them."""
+    keys = list(FRAMEWORKS) if args.framework == "all" else [args.framework]
+
+    def run(agent: AgentService) -> None:
+        held = 0
+        total = 0
+        for key in keys:
+            for question in FRAMEWORKS[key].examples[: args.limit]:
+                result = agent.ask(question, key)
+                total += 1
+                held += result.status == "pending_review"
+                confidence = "-" if result.confidence is None else f"{result.confidence:.2f}"
+                reasons = ", ".join(result.review_reasons) or "-"
+                print(
+                    f"{key:<12} {result.status:<15} conf={confidence:<5} {reasons:<20} {question}"
+                )
+        print(f"\n{total - held} of {total} answered without review")
+
+    _with_agent(run)
+
+
 def cmd_frameworks(args: argparse.Namespace) -> None:
     for framework in FRAMEWORKS.values():
         print(
@@ -227,6 +249,13 @@ def build_parser() -> argparse.ArgumentParser:
     ask.add_argument("question")
     ask.add_argument("--framework", default=DEFAULT_FRAMEWORK, choices=choices)
     ask.set_defaults(func=cmd_ask)
+
+    examples = commands.add_parser(
+        "examples", help="ask each framework's example questions and report the outcomes"
+    )
+    examples.add_argument("--framework", default="all", choices=[*choices, "all"])
+    examples.add_argument("--limit", type=int, default=3, help="questions per framework")
+    examples.set_defaults(func=cmd_examples)
 
     reviews = commands.add_parser("reviews", help="list the human review queue")
     reviews.add_argument(

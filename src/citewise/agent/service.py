@@ -37,6 +37,9 @@ class RunResult:
     # The self-check's confidence (0 to 1), or None when it didn't run.
     confidence: float | None = None
     framework: str = DEFAULT_FRAMEWORK
+    question: str = ""
+    # For a declined question: another framework whose docs could answer it.
+    suggested_framework: str | None = None
 
 
 class AgentService:
@@ -71,6 +74,10 @@ class AgentService:
             return None
         confidence = values.get("check", {}).get("confidence")
         framework = values.get("framework") or DEFAULT_FRAMEWORK
+        extra = {
+            "question": values.get("question", ""),
+            "suggested_framework": values.get("suggested_framework"),
+        }
         if snapshot.interrupts:
             return RunResult(
                 thread_id=thread_id,
@@ -81,6 +88,7 @@ class AgentService:
                 usage=values.get("usage", []),
                 confidence=confidence,
                 framework=framework,
+                **extra,
             )
         return RunResult(
             thread_id=thread_id,
@@ -91,6 +99,7 @@ class AgentService:
             usage=values.get("usage", []),
             confidence=confidence,
             framework=framework,
+            **extra,
         )
 
     def decide(self, thread_id: str, decision: ReviewDecision) -> RunResult:

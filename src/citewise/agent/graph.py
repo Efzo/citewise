@@ -36,7 +36,14 @@ from citewise.agent.state import (
     ReviewReason,
     SelfCheck,
 )
-from citewise.frameworks import DEFAULT_FRAMEWORK, Framework, get_framework
+from citewise.frameworks import (
+    DEFAULT_FRAMEWORK,
+    FRAMEWORKS,
+    Framework,
+    expand_query,
+    get_framework,
+    mentioned_framework,
+)
 from citewise.models import Completion, ModelOutputError, ModelRouter
 
 log = logging.getLogger(__name__)
@@ -147,16 +154,24 @@ def build_graph(
             # Routing is not worth failing a run over: search with the raw question.
             log.warning("classify output unusable (%s); treating the question as in scope", error)
             return {"category": "in_scope", "search_query": question}
+        suggestion = None
+        if result.category == "off_topic":
+            current = framework_of(state).key
+            suggestion = result.other_framework
+            if suggestion not in FRAMEWORKS or suggestion == current:
+                # The model may leave it out; a question that names a framework is clear enough.
+                suggestion = mentioned_framework(question, exclude=current)
         return {
             "category": result.category,
             "search_query": result.search_query.strip() or question,
+            "suggested_framework": suggestion,
             "usage": _usage("classify", completions),
         }
 
     def retrieve(state: AgentState) -> dict:
-        passages = retriever.retrieve(
-            state.get("search_query") or state["question"], framework_of(state).key
-        )
+        framework = framework_of(state)
+        query = expand_query(state.get("search_query") or state["question"], framework)
+        passages = retriever.retrieve(query, framework.key, question=state["question"])
         return {
             "passages": passages,
             "review_reasons": [] if passages else ["no_passages"],
@@ -203,7 +218,9 @@ def build_graph(
             log.warning("self-check output unusable: %s", error)
             return {"check": {"error": str(error)}, "review_reasons": ["check_failed"]}
 
-        if not result.supported or result.unsupported_claims:
+        # Minor issues stay on record for reviewers but don't hold an answer: holding
+        # every answer over a paraphrase or a missing nuance made the demo useless.
+        if not result.supported or result.major_issues:
             reasons.append("unsupported_claims")
         if result.confidence < config.review_confidence_threshold:
             reasons.append("low_confidence")
@@ -230,7 +247,10 @@ def build_graph(
 
     def finalize(state: AgentState) -> dict:
         if state.get("category") == "off_topic":
-            answer = prompts.declined_answer(framework_of(state))
+            suggestion = state.get("suggested_framework")
+            answer = prompts.declined_answer(
+                framework_of(state), get_framework(suggestion) if suggestion else None
+            )
             return {"status": "declined", "answer": answer, "citations": []}
 
         review = state.get("review")

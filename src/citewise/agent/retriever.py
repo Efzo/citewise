@@ -15,7 +15,9 @@ from citewise.retrieval import SearchHit, hybrid_search
 
 
 class Retriever(Protocol):
-    def retrieve(self, query: str, framework: str = "fastapi") -> list[Passage]: ...
+    def retrieve(
+        self, query: str, framework: str = "fastapi", question: str | None = None
+    ) -> list[Passage]: ...
 
 
 def to_passages(hits: list[SearchHit]) -> list[Passage]:
@@ -33,6 +35,12 @@ def to_passages(hits: list[SearchHit]) -> list[Passage]:
     ]
 
 
+def embedding_text(query: str, question: str | None) -> str:
+    if not question or question.strip() == query.strip():
+        return query
+    return f"{question.strip()}\n{query.strip()}"
+
+
 class HybridRetriever:
     """Week 1's hybrid search (pgvector + full-text, fused with RRF) behind the protocol."""
 
@@ -41,8 +49,12 @@ class HybridRetriever:
         self._embedder = embedder
         self._top_k = top_k
 
-    def retrieve(self, query: str, framework: str = "fastapi") -> list[Passage]:
-        [embedding] = self._embedder.embed([query])
+    def retrieve(
+        self, query: str, framework: str = "fastapi", question: str | None = None
+    ) -> list[Passage]:
+        # Keyword search uses the rewritten query. The embedding also gets the question
+        # as asked, since a full sentence carries meaning a keyword list drops.
+        [embedding] = self._embedder.embed([embedding_text(query, question)])
         with self._pool.connection() as conn:
             hits = hybrid_search(conn, query, embedding, limit=self._top_k, framework=framework)
         return to_passages(hits)

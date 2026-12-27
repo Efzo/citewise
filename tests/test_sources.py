@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from citewise.frameworks import FRAMEWORKS, get_framework
+from citewise.frameworks import FRAMEWORKS, get_framework, mentioned_framework
 from citewise.ingest.sources import READERS, iter_pages, nest_routes, spring_include_code
 
 FILLER = "This paragraph is long enough to count as a real page of documentation. " * 4
@@ -118,3 +118,22 @@ def test_flask_and_django_pages(tmp_path):
     [page] = iter_pages(tmp_path, get_framework("flask"))
     assert page.title == "Blueprints"
     assert page.url == "https://flask.palletsprojects.com/en/stable/blueprints/"
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("how to start a new Django project?", "django"),
+        ("Next.js app router caching", "nextjs"),
+        ("Spring Boot actuator health", "spring-boot"),
+        ("Is NestJS or Django better?", "nestjs"),  # the first one named
+        ("How do I nest blueprints?", None),
+        ("What's the weather?", None),
+    ],
+)
+def test_mentioned_framework(question, expected):
+    assert mentioned_framework(question) == expected
+
+
+def test_mentioned_framework_skips_the_current_one():
+    assert mentioned_framework("FastAPI vs Flask", exclude="fastapi") == "flask"

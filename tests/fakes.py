@@ -36,9 +36,13 @@ class FakeRetriever:
         self.passages = passages
         self.queries: list[str] = []
         self.frameworks: list[str] = []
+        self.questions: list[str | None] = []
 
-    def retrieve(self, query: str, framework: str = "fastapi") -> list[Passage]:
+    def retrieve(
+        self, query: str, framework: str = "fastapi", question: str | None = None
+    ) -> list[Passage]:
         self.queries.append(query)
+        self.questions.append(question)
         self.frameworks.append(framework)
         return self.passages
 

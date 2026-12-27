@@ -795,6 +795,34 @@ button.primary:disabled {
   color: var(--accent-ink);
 }
 
+.switch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 18px;
+}
+
+.switch-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--gradient);
+  color: var(--accent-ink);
+  font: 700 14.5px/1 var(--sans);
+  cursor: pointer;
+  box-shadow: 0 8px 20px -10px rgb(94 234 212 / 60%);
+  transition: transform 0.15s var(--ease), filter 0.15s;
+}
+
+.switch-cta:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.05);
+}
+
 .answer-tools {
   display: flex;
   flex-wrap: wrap;
