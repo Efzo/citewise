@@ -166,7 +166,7 @@ Setup for the deployed app:
 | Vercel (already set) | `REVIEW_API_TOKEN` | the admin token the docs library asks for |
 | Once, from your machine | `uv run citewise migrate` | creates the two new tables in Neon (the workflow also runs it, but the page needs them first) |
 
-Optional: `GITHUB_REPOSITORY` (default `Efzo/citewise`), `GITHUB_WORKFLOW_REF` (default `main`), `STORAGE_LIMIT_MB`, `CRAWL_MAX_PAGES`.
+Optional: `INDEX_GITHUB_REPO` (default `Efzo/citewise`), `INDEX_WORKFLOW_REF` (default `main`), `STORAGE_LIMIT_MB`, `CRAWL_MAX_PAGES`.
 
 Frameworks added from a link use the framework's name in the prompts where a built-in framework names its language, unless "Code examples in" is filled in, and "What it covers" (optional) becomes the line the classifier uses to decide what's in scope.
 

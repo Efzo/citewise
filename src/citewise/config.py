@@ -54,11 +54,12 @@ class Settings(BaseSettings):
     # run. "inline" runs it in a thread of this process, for local development only.
     index_runner: Literal["github", "inline"] = "github"
     # A fine-grained GitHub token with "Actions: read and write" on the repository
-    # below, used only to start the workflow.
+    # below, used only to start the workflow. (Not named GITHUB_REPOSITORY and so on:
+    # GitHub Actions sets those itself, for whichever workflow is running.)
     github_dispatch_token: SecretStr | None = None
-    github_repository: str = "Efzo/citewise"
-    github_workflow: str = "index-docs.yml"
-    github_workflow_ref: str = "main"
+    index_github_repo: str = "Efzo/citewise"
+    index_workflow: str = "index-docs.yml"
+    index_workflow_ref: str = "main"
     # The database's storage allowance (Neon's free plan is 0.5 GB). A job won't
     # start, and stops, once the database reaches storage_stop_ratio of it.
     storage_limit_mb: int = 512

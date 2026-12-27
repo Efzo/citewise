@@ -194,13 +194,13 @@ def dispatch(job_id: int, settings: Settings) -> None:
             "GITHUB_DISPATCH_TOKEN isn't set, so the background job can't be started"
         )
     url = (
-        f"https://api.github.com/repos/{settings.github_repository}/actions/workflows/"
-        f"{settings.github_workflow}/dispatches"
+        f"https://api.github.com/repos/{settings.index_github_repo}/actions/workflows/"
+        f"{settings.index_workflow}/dispatches"
     )
     try:
         response = httpx.post(
             url,
-            json={"ref": settings.github_workflow_ref, "inputs": {"job_id": str(job_id)}},
+            json={"ref": settings.index_workflow_ref, "inputs": {"job_id": str(job_id)}},
             headers={
                 "Authorization": f"Bearer {token.get_secret_value()}",
                 "Accept": "application/vnd.github+json",
