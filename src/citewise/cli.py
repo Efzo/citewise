@@ -23,7 +23,15 @@ from citewise.agent import (
 from citewise.agent.runtime import build_agent_service
 from citewise.config import get_settings
 from citewise.db import apply_migrations, connect, open_pool
-from citewise.docsources import JobConflict, install_registry_loader, list_jobs
+from citewise.docsources import (
+    JobConflict,
+    install_registry_loader,
+    list_jobs,
+    reclaim_space,
+    remove_framework,
+    shrink_space,
+    storage_use,
+)
 from citewise.embeddings import get_embedder
 from citewise.frameworks import BUILT_IN, DEFAULT_FRAMEWORK, FRAMEWORKS, get_framework
 from citewise.indexjobs import IndexRequest, StorageFull, mark_failed, request_index, run_job
@@ -236,6 +244,49 @@ def cmd_run_job(args: argparse.Namespace) -> None:
     print(f"job {job['id']} {job['status']}: {job['message']}")
 
 
+def cmd_remove_docs(args: argparse.Namespace) -> None:
+    settings = get_settings()
+    with connect(settings.require_database_url()) as conn:
+        before = storage_use(conn, settings.storage_limit_mb, settings.storage_stop_ratio)
+        if not args.yes:
+            answer = input(f"Delete every page and passage of {args.framework}? [y/N] ")
+            if answer.strip().lower() not in ("y", "yes"):
+                print("nothing removed")
+                return
+        try:
+            removal = remove_framework(conn, args.framework)
+        except JobConflict as error:
+            raise RuntimeError(f"{error} is being indexed; wait for that job to end") from error
+        print(f"removed {removal.name}: {removal.documents} pages, {removal.chunks} passages")
+        _shrink(conn, settings)
+        after = storage_use(conn, settings.storage_limit_mb, settings.storage_stop_ratio)
+    print(f"storage before: {before.describe()}")
+    print(f"storage after:  {after.describe()}")
+
+
+def _shrink(conn, settings) -> None:
+    print("giving the freed space back (VACUUM, then rebuilding the search indexes) ...")
+    print("answers may be slower for a minute or two while the indexes rebuild")
+    result = shrink_space(conn, settings.storage_limit_mb)
+    if result.skipped_rewrite_reason:
+        print(f"left gaps inside the tables: {result.skipped_rewrite_reason}")
+
+
+def cmd_storage(args: argparse.Namespace) -> None:
+    settings = get_settings()
+    with connect(settings.require_database_url()) as conn:
+        if args.shrink:
+            before = storage_use(conn, settings.storage_limit_mb, settings.storage_stop_ratio)
+            _shrink(conn, settings)
+            print(f"before: {before.describe()}")
+        elif args.vacuum:
+            reclaim_space(conn)
+        storage = storage_use(conn, settings.storage_limit_mb, settings.storage_stop_ratio)
+    print(storage.describe())
+    if not storage.measured_free_space:
+        print("(pgstattuple isn't installed, so freed space can't be measured)")
+
+
 def cmd_jobs(args: argparse.Namespace) -> None:
     with connect(get_settings().require_database_url()) as conn:
         jobs = list_jobs(conn, limit=args.limit)
@@ -322,6 +373,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--fail", metavar="MESSAGE", help="record the job as failed instead of running it"
     )
     run_job_parser.set_defaults(func=cmd_run_job)
+
+    remove = commands.add_parser(
+        "remove-docs", help="delete a framework's pages and passages and take it out of the picker"
+    )
+    remove.add_argument("framework", help="the framework's key, e.g. flask")
+    remove.add_argument("--yes", action="store_true", help="don't ask to confirm")
+    remove.set_defaults(func=cmd_remove_docs)
+
+    storage = commands.add_parser("storage", help="show the database's storage use")
+    storage.add_argument(
+        "--vacuum", action="store_true", help="VACUUM first, so freed space is counted"
+    )
+    storage.add_argument(
+        "--shrink",
+        action="store_true",
+        help="give freed space back so the database's size drops (rebuilds indexes)",
+    )
+    storage.set_defaults(func=cmd_storage)
 
     jobs = commands.add_parser("jobs", help="list recent index jobs")
     jobs.add_argument("--limit", type=int, default=10)

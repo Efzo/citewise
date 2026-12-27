@@ -69,7 +69,6 @@ const NAMES = {
   typescript: "TypeScript",
   "spring-boot": "Spring Boot",
   django: "Django",
-  flask: "Flask",
 };
 
 function frameworkName(key) {

@@ -41,8 +41,10 @@ from citewise.config import Settings, get_settings
 from citewise.db import connect, open_pool
 from citewise.docsources import (
     JobConflict,
+    delete_framework_rows,
     install_registry_loader,
     list_jobs,
+    remove_framework,
     storage_use,
     update_job,
 )
@@ -562,15 +564,35 @@ class AdminFramework(BaseModel):
 
 
 class StorageInfo(BaseModel):
-    used_mb: float
+    used_mb: float = Field(description="Data in use: size on disk less space freed for reuse.")
+    on_disk_mb: float = Field(description="The database's size, which the plan counts.")
+    reusable_mb: float = Field(description="Space deleted rows left, which new rows fill first.")
     limit_mb: int
     stop_ratio: float
     near_limit: bool
 
 
+def _storage_info(storage, settings: Settings) -> "StorageInfo":
+    return StorageInfo(
+        used_mb=round(storage.used_bytes / 1_048_576, 1),
+        on_disk_mb=round(storage.on_disk_bytes / 1_048_576, 1),
+        reusable_mb=round(storage.reusable_bytes / 1_048_576, 1),
+        limit_mb=settings.storage_limit_mb,
+        stop_ratio=settings.storage_stop_ratio,
+        near_limit=storage.near_limit,
+    )
+
+
+class PendingSource(BaseModel):
+    key: str
+    name: str
+
+
 class AdminOverview(BaseModel):
     frameworks: list[AdminFramework]
-    pending: list[str] = Field(description="Frameworks added from a link that aren't ready yet.")
+    pending: list[PendingSource] = Field(
+        description="Frameworks added from a link whose first index hasn't finished."
+    )
     storage: StorageInfo
     jobs: list[IndexJob]
     runner: Literal["github", "inline"]
@@ -635,9 +657,9 @@ def admin_overview(settings: SettingsDep) -> AdminOverview:
                 )
             }
             pending = [
-                row["name"]
+                PendingSource(key=row["key"], name=row["name"])
                 for row in conn.execute(
-                    "SELECT name FROM docs_sources WHERE ready_at IS NULL ORDER BY created_at"
+                    "SELECT key, name FROM docs_sources WHERE ready_at IS NULL ORDER BY created_at"
                 )
             ]
             storage = storage_use(conn, settings.storage_limit_mb, settings.storage_stop_ratio)
@@ -657,12 +679,7 @@ def admin_overview(settings: SettingsDep) -> AdminOverview:
             for framework in FRAMEWORKS.values()
         ],
         pending=pending,
-        storage=StorageInfo(
-            used_mb=round(storage.used_bytes / 1_048_576, 1),
-            limit_mb=settings.storage_limit_mb,
-            stop_ratio=settings.storage_stop_ratio,
-            near_limit=storage.near_limit,
-        ),
+        storage=_storage_info(storage, settings),
         jobs=[IndexJob.from_row(row) for row in jobs],
         runner=settings.index_runner,
         runner_ready=settings.index_runner == "inline"
@@ -703,6 +720,9 @@ def start_index(body: IndexBody, settings: SettingsDep) -> IndexStarted:
                 dispatch(plan.job["id"], settings)
             except DispatchError as error:
                 update_job(conn, plan.job["id"], status="failed", message=str(error))
+                if plan.kind == "add":
+                    # Nothing was indexed: don't leave a "not in the picker yet" entry.
+                    delete_framework_rows(conn, plan.framework)
                 raise HTTPException(status_code=503, detail=str(error)) from error
             job = get_index_job(conn, plan.job["id"])
     except psycopg.errors.UndefinedTable as error:
@@ -779,3 +799,46 @@ def suggest_docs(body: SuggestBody, settings: SettingsDep) -> SuggestionOut:
     except (SuggestError, ValueError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return SuggestionOut(**result.as_dict())
+
+
+class Removed(BaseModel):
+    key: str
+    name: str
+    documents: int
+    passages: int
+    storage: StorageInfo
+
+
+@app.delete(
+    "/v1/admin/frameworks/{key}",
+    response_model=Removed,
+    tags=["admin"],
+    dependencies=[AdminDep],
+)
+def remove_docs(key: str, settings: SettingsDep) -> Removed:
+    """Delete a framework's pages and passages and take it out of the picker.
+
+    A built-in framework can be brought back by pasting its docs link again.
+    Postgres keeps the freed space for reuse (the storage check counts it as
+    free); the next index job's clean-up, or autovacuum, makes it reusable.
+    """
+    try:
+        with _admin_connection(settings) as conn:
+            removal = remove_framework(conn, key)
+            storage = storage_use(conn, settings.storage_limit_mb, settings.storage_stop_ratio)
+    except psycopg.errors.UndefinedTable as error:
+        raise _not_migrated() from error
+    except JobConflict as error:
+        raise HTTPException(
+            status_code=409, detail=f"{error} is being indexed; wait for that job to end"
+        ) from error
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    FRAMEWORKS.refresh()
+    return Removed(
+        key=removal.key,
+        name=removal.name,
+        documents=removal.documents,
+        passages=removal.chunks,
+        storage=_storage_info(storage, settings),
+    )

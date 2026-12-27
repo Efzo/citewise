@@ -42,10 +42,13 @@ from citewise.docsources import (
     get_job,
     get_source,
     is_built_in,
+    is_removed,
     known_frameworks,
     list_sources,
     mark_ready,
     match_existing,
+    reclaim_space,
+    restore_built_in,
     save_source,
     storage_use,
     update_job,
@@ -68,6 +71,11 @@ log = logging.getLogger(__name__)
 
 # How often (in pages) a running job saves its progress and checks storage.
 PROGRESS_EVERY = 10
+# Docs crawled from a site join sections shorter than this into their neighbours.
+# API references put a heading on every method, and each chunk costs about 20 KB
+# to store whatever its length (the embedding, in the table and its index), so
+# this cuts a reference like Node.js's from about 7,000 chunks to 4,200.
+WEB_MIN_TOKENS = 250
 MAX_EXAMPLES = 3
 
 
@@ -118,8 +126,9 @@ def request_index(conn: psycopg.Connection, request: IndexRequest, settings: Set
         if not request.framework:
             raise ValueError("give a docs link, or a framework to refresh")
         framework = _framework_to_refresh(conn, request.framework)
-        job = create_job(conn, framework.key, "refresh")
-        return IndexPlan(framework.key, "refresh", framework.name, job)
+        kind = "add" if is_removed(conn, framework.key) else "refresh"
+        job = create_job(conn, framework.key, kind)
+        return IndexPlan(framework.key, kind, framework.name, job)
 
     url = validate_docs_url(request.url)
     max_pages = request.max_pages or settings.crawl_max_pages
@@ -136,8 +145,9 @@ def request_index(conn: psycopg.Connection, request: IndexRequest, settings: Set
         # A built-in framework is read from its docs repository, which is more
         # faithful than crawling its site, so a link to it refreshes that instead.
         framework = BUILT_IN[existing]
-        job = create_job(conn, framework.key, "refresh")
-        return IndexPlan(framework.key, "refresh", framework.name, job)
+        kind = "add" if is_removed(conn, framework.key) else "refresh"
+        job = create_job(conn, framework.key, kind)
+        return IndexPlan(framework.key, kind, framework.name, job)
 
     stored = get_source(conn, existing) if existing else None
     if not name:
@@ -367,6 +377,7 @@ class JobRunner:
                 pages,
                 framework=framework,
                 metadata={"site": framework.docs.describe},
+                min_tokens=WEB_MIN_TOKENS,
                 prune=False,
                 on_page=on_page,
             )
@@ -397,6 +408,8 @@ class JobRunner:
             )
         else:
             report.removed = delete_missing_docs(self.conn, report.seen, framework=key)
+            if report.removed:
+                reclaim_space(self.conn)
         self.progress(pages_found=max(stats.found, report.pages))
         return framework, report
 
@@ -415,6 +428,8 @@ class JobRunner:
         embed_pending(self.conn, self.embedder, framework=framework.key, on_batch=on_batch)
 
     def finish(self, framework: Framework, report: IngestReport) -> None:
+        if not framework.added_from_link:
+            restore_built_in(self.conn, framework.key)  # in case it had been removed
         if framework.added_from_link:
             mark_ready(self.conn, framework.key)
         FRAMEWORKS.refresh()
@@ -442,6 +457,7 @@ class JobRunner:
                     removed = delete_framework_rows(self.conn, key)
                     if removed:
                         message += f" (removed the {removed} pages it had stored)"
+                        reclaim_space(self.conn)
             self.progress(status="failed", message=message[:1000])
         except psycopg.Error:
             log.exception("could not record job %s as failed", self.job_id)
