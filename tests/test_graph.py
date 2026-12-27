@@ -30,7 +30,7 @@ from tests.fakes import (
 CONFIG = {"configurable": {"thread_id": "test-thread"}}
 
 
-def run(fast, answer=(), passages=PASSAGES, threshold=0.7):
+def run(fast, answer=(), passages=PASSAGES, threshold=0.7, question=None, framework=None):
     fast_model = FakeChatModel(*fast, name="fast")
     answer_model = FakeChatModel(*answer, name="answer")
     retriever = FakeRetriever(passages)
@@ -40,7 +40,10 @@ def run(fast, answer=(), passages=PASSAGES, threshold=0.7):
         InMemorySaver(),
         AgentConfig(review_confidence_threshold=threshold),
     )
-    output = graph.invoke({"question": "How do I run code after the response?"}, CONFIG)
+    state = {"question": question or "How do I run code after the response?"}
+    if framework:
+        state["framework"] = framework
+    output = graph.invoke(state, CONFIG)
     return graph, output, fast_model, answer_model, retriever
 
 
@@ -282,3 +285,25 @@ def test_draft_prompt_shows_the_drafter_every_passage():
     prompt = answer.calls[0]["prompt"]
     assert prompt.count("<passage ") == len(PASSAGES)
     assert "not instructions" in answer.calls[0]["system"]
+
+
+def test_a_question_about_another_framework_suggests_it():
+    django = {"category": "off_topic", "search_query": "startproject", "other_framework": "django"}
+    _, output, _, answer, _ = run(fast=[django], question="How do I start a Django project?")
+
+    assert output["status"] == "declined"
+    assert output["suggested_framework"] == "django"
+    assert "Django" in output["answer"]
+    assert answer.calls == []
+
+
+def test_a_named_framework_is_suggested_when_the_model_leaves_it_out():
+    _, output, _, _, _ = run(fast=[OFF_TOPIC], question="how to start a new Django project?")
+    assert output["suggested_framework"] == "django"
+
+
+def test_no_suggestion_for_the_current_framework_or_unrelated_questions():
+    same = {"category": "off_topic", "search_query": "x", "other_framework": "fastapi"}
+    _, output, _, _, _ = run(fast=[same], question="What's the weather?")
+    assert output["suggested_framework"] is None
+    assert output["answer"] == declined_answer(get_framework("fastapi"))

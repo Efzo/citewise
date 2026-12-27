@@ -7,13 +7,18 @@ week 3 golden set includes issues seeded with injection text to test this.
 """
 
 from citewise.agent.state import Passage
-from citewise.frameworks import Framework
+from citewise.frameworks import FRAMEWORKS, Framework
 
 # Keeps one long issue thread from crowding out the other passages.
 MAX_PASSAGE_CHARS = 2400
 
 
 def classify_system(framework: Framework) -> str:
+    others = ", ".join(
+        f'"{other.key}" ({other.name})'
+        for other in FRAMEWORKS.values()
+        if other.key != framework.key
+    )
     return f"""\
 You route questions for Citewise, a support assistant that answers questions about \
 {framework.name} from its {framework.sources_label}.
@@ -22,11 +27,16 @@ Decide the category:
 - "in_scope": the question is about {framework.scope}.
 - "off_topic": anything else, including questions about other frameworks or languages.
 
+Citewise can also answer from the docs of these frameworks: {others}. When the question \
+is off topic but clearly about one of them, set "other_framework" to its key; otherwise \
+set it to null.
+
 Also rewrite the question as a short search query: keep exact identifiers \
 (class names, function names, decorators, config keys, error messages, status codes) \
 and drop filler words.
 
-JSON shape: {{"category": "in_scope" | "off_topic", "search_query": string}}"""
+JSON shape: {{"category": "in_scope" | "off_topic", "search_query": string, \
+"other_framework": string | null}}"""
 
 
 def draft_system(framework: Framework) -> str:
@@ -87,7 +97,12 @@ JSON shape: {{"supported": boolean, "confidence": number, "unsupported_claims": 
 [{{"claim": string, "severity": "major" | "minor", "reason": string}}], "reason": string}}"""
 
 
-def declined_answer(framework: Framework) -> str:
+def declined_answer(framework: Framework, suggestion: Framework | None = None) -> str:
+    if suggestion is not None:
+        return (
+            f"This looks like a {suggestion.name} question, and {framework.name} is picked, so "
+            f"I'd only search the {framework.name} docs. Ask it in {suggestion.name} instead."
+        )
     return (
         f"I can only answer questions about {framework.name} here, using its "
         f"{framework.sources_label}. If your question is about another framework, pick it "

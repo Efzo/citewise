@@ -36,7 +36,13 @@ from citewise.agent.state import (
     ReviewReason,
     SelfCheck,
 )
-from citewise.frameworks import DEFAULT_FRAMEWORK, Framework, get_framework
+from citewise.frameworks import (
+    DEFAULT_FRAMEWORK,
+    FRAMEWORKS,
+    Framework,
+    get_framework,
+    mentioned_framework,
+)
 from citewise.models import Completion, ModelOutputError, ModelRouter
 
 log = logging.getLogger(__name__)
@@ -147,9 +153,17 @@ def build_graph(
             # Routing is not worth failing a run over: search with the raw question.
             log.warning("classify output unusable (%s); treating the question as in scope", error)
             return {"category": "in_scope", "search_query": question}
+        suggestion = None
+        if result.category == "off_topic":
+            current = framework_of(state).key
+            suggestion = result.other_framework
+            if suggestion not in FRAMEWORKS or suggestion == current:
+                # The model may leave it out; a question that names a framework is clear enough.
+                suggestion = mentioned_framework(question, exclude=current)
         return {
             "category": result.category,
             "search_query": result.search_query.strip() or question,
+            "suggested_framework": suggestion,
             "usage": _usage("classify", completions),
         }
 
@@ -232,7 +246,10 @@ def build_graph(
 
     def finalize(state: AgentState) -> dict:
         if state.get("category") == "off_topic":
-            answer = prompts.declined_answer(framework_of(state))
+            suggestion = state.get("suggested_framework")
+            answer = prompts.declined_answer(
+                framework_of(state), get_framework(suggestion) if suggestion else None
+            )
             return {"status": "declined", "answer": answer, "citations": []}
 
         review = state.get("review")

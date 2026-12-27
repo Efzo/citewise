@@ -203,3 +203,17 @@ def test_frameworks_are_listed_without_a_database():
     keys = [row["key"] for row in body]
     assert keys[0] == "fastapi" and "spring-boot" in keys
     assert all(row["indexed_chunks"] is None for row in body)
+
+
+def test_a_declined_question_carries_the_suggested_framework():
+    django = {"category": "off_topic", "search_query": "startproject", "other_framework": "django"}
+    agent, *_ = make_agent(fast=[django])
+    body = (
+        client_for(agent)
+        .post("/v1/ask", json={"question": "How do I start a Django project?"})
+        .json()
+    )
+
+    assert body["status"] == "declined"
+    assert body["suggested_framework"] == "django"
+    assert body["question"] == "How do I start a Django project?"

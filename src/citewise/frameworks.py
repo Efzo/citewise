@@ -6,6 +6,7 @@ downstream (ingestion, retrieval, the agent's prompts, the API and the page's
 picker) works from this registry.
 """
 
+import re
 from dataclasses import dataclass, field
 
 
@@ -31,6 +32,8 @@ class Framework:
     examples: tuple[str, ...] = field(default=())
     # Closed GitHub issues are loaded too when this is set (`citewise ingest-issues`).
     issues_repo: str | None = None
+    # Other names people use for it in a question, matched as whole words.
+    aliases: tuple[str, ...] = field(default=())
 
     @property
     def sources_label(self) -> str:
@@ -59,6 +62,7 @@ FRAMEWORKS: dict[str, Framework] = {
                 "Why does my response model drop extra fields?",
             ),
             issues_repo="fastapi/fastapi",
+            aliases=("fast api",),
         ),
         Framework(
             key="nestjs",
@@ -78,6 +82,7 @@ FRAMEWORKS: dict[str, Framework] = {
                 "How do I validate a request body with pipes?",
                 "How do I read environment variables with ConfigModule?",
             ),
+            aliases=("nest.js", "nest js"),
         ),
         Framework(
             key="nextjs",
@@ -97,6 +102,7 @@ FRAMEWORKS: dict[str, Framework] = {
                 "How do I revalidate cached data after a mutation?",
                 "How do I add middleware that redirects signed-out users?",
             ),
+            aliases=("next.js", "next js", "app router", "pages router"),
         ),
         Framework(
             key="typescript",
@@ -115,6 +121,7 @@ FRAMEWORKS: dict[str, Framework] = {
                 "How do I narrow a union type?",
                 "What does the satisfies operator do?",
             ),
+            aliases=("tsconfig",),
         ),
         Framework(
             key="spring-boot",
@@ -137,6 +144,7 @@ FRAMEWORKS: dict[str, Framework] = {
                 "How do I add a custom health indicator?",
                 "How do I connect to a database with Spring Data JPA?",
             ),
+            aliases=("spring", "springboot"),
         ),
         Framework(
             key="django",
@@ -156,6 +164,7 @@ FRAMEWORKS: dict[str, Framework] = {
                 "How do I write a class-based view for a form?",
                 "How do I run a data migration?",
             ),
+            aliases=("drf",),
         ),
         Framework(
             key="flask",
@@ -175,11 +184,26 @@ FRAMEWORKS: dict[str, Framework] = {
                 "What is the application context?",
                 "How do I load configuration from environment variables?",
             ),
+            aliases=("werkzeug",),
         ),
     )
 }
 
 DEFAULT_FRAMEWORK = "fastapi"
+
+
+def mentioned_framework(text: str, exclude: str | None = None) -> str | None:
+    """The key of the first known framework a question names, if any (other than ``exclude``)."""
+    lowered = text.lower()
+    best: tuple[int, str] | None = None
+    for framework in FRAMEWORKS.values():
+        if framework.key == exclude:
+            continue
+        for name in (framework.name, framework.key, *framework.aliases):
+            match = re.search(rf"(?<![\w.]){re.escape(name.lower())}(?![\w])", lowered)
+            if match and (best is None or match.start() < best[0]):
+                best = (match.start(), framework.key)
+    return best[1] if best else None
 
 
 def get_framework(key: str) -> Framework:

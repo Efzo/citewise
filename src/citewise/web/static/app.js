@@ -255,7 +255,13 @@ function settlePipeline(result) {
   const skip = (...names) => names.forEach((n) => setStage(n, "skipped", "Skipped"));
 
   if (result.status === "declined") {
-    setStage("classify", "flagged", `Not about ${frameworkName(result.framework)}`);
+    setStage(
+      "classify",
+      "flagged",
+      result.suggested_framework
+        ? `Looks like ${frameworkName(result.suggested_framework)}`
+        : `Not about ${frameworkName(result.framework)}`,
+    );
     skip("retrieve", "draft", "check");
   } else {
     setStage("classify", "done", "In scope");
@@ -349,8 +355,20 @@ function statsHtml(result, elapsedMs) {
   return parts.length ? `<span class="stats">${parts.join("")}</span>` : "";
 }
 
+function switchHtml(result) {
+  const key = result.suggested_framework;
+  if (result.status !== "declined" || !key || !frameworks[key]) return "";
+  return `<div class="switch-row">
+      <button type="button" class="switch-cta" data-switch="${escapeHtml(key)}">
+        Ask in ${escapeHtml(frameworkName(key))} <span aria-hidden="true">→</span>
+      </button>
+      <span class="hint">Switches the picker to ${escapeHtml(frameworkName(key))} and asks again.</span>
+    </div>`;
+}
+
 function renderResult(result, question, elapsedMs = 0) {
   stopPolling();
+  question = question || result.question || "";
   settlePipeline(result);
   setRunInUrl(result.thread_id, result.framework);
   if (result.status === "pending_review") {
@@ -364,6 +382,7 @@ function renderResult(result, question, elapsedMs = 0) {
       `<div class="result-body ${sources ? "" : "single"}">
         <div class="answer-col">
           <div class="answer">${renderMarkdown(result.answer, cited)}</div>
+          ${switchHtml(result)}
           <div class="answer-tools">
             <button type="button" class="tool" data-copy="answer">Copy answer</button>
             <button type="button" class="tool" data-copy="link">Copy link</button>
@@ -374,6 +393,7 @@ function renderResult(result, question, elapsedMs = 0) {
       </div>`,
   );
   resultEl.dataset.answer = result.answer ?? "";
+  resultEl.dataset.question = question;
 }
 
 function renderPending(result, question, note = "") {
@@ -670,6 +690,15 @@ examplesEl.addEventListener("click", (event) => {
 frameworkSelect.addEventListener("change", () => applyFramework(frameworkSelect.value));
 
 resultEl.addEventListener("click", (event) => {
+  const switcher = event.target.closest("[data-switch]");
+  if (switcher) {
+    const question = resultEl.dataset.question || textarea.value.trim();
+    applyFramework(switcher.dataset.switch);
+    textarea.value = question;
+    clearRunFromUrl();
+    if (question.length >= 3) ask(question);
+    return;
+  }
   const copy = event.target.closest("[data-copy]");
   if (copy) {
     const text = copy.dataset.copy === "answer" ? resultEl.dataset.answer || "" : window.location.href;

@@ -338,6 +338,11 @@ class AskResponse(BaseModel):
         default=None, description="The self-check's confidence from 0 to 1, if it ran."
     )
     framework: str = DEFAULT_FRAMEWORK
+    question: str = ""
+    suggested_framework: str | None = Field(
+        default=None,
+        description="For a declined question, another framework whose docs could answer it.",
+    )
 
     @classmethod
     def from_result(cls, result: RunResult) -> "AskResponse":

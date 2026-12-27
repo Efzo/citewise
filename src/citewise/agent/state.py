@@ -55,6 +55,8 @@ class AgentState(TypedDict, total=False):
     # classify
     category: Category
     search_query: str
+    # an off-topic question that another supported framework can answer
+    suggested_framework: str | None
     # retrieve
     passages: list[Passage]
     # draft
@@ -82,6 +84,8 @@ class Classification(BaseModel):
     search_query: str = Field(
         description="The question rewritten as a short keyword-rich search query."
     )
+    # For an off-topic question: the key of the other supported framework it is about.
+    other_framework: str | None = None
 
 
 class Draft(BaseModel):
