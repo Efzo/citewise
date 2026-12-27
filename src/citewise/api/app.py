@@ -8,6 +8,7 @@ answer.
 
 import logging
 import math
+import mimetypes
 import secrets
 import threading
 from collections.abc import AsyncIterator
@@ -74,6 +75,10 @@ _PAGE_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
+
+# Some slim Python images have no type for web fonts, which would serve them as
+# text/plain; with nosniff a browser then refuses them.
+mimetypes.add_type("font/woff2", ".woff2")
 
 app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
 
