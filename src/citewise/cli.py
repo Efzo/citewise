@@ -148,6 +148,13 @@ def cmd_ask(args: argparse.Namespace) -> None:
     _with_agent(lambda agent: _print_result(agent.ask(args.question, args.framework)))
 
 
+def code_kind(answer: str) -> str:
+    """How an answer shows code: quoted from the docs, an illustration, or none."""
+    if "**Illustration.**" in answer:
+        return "illustration"
+    return "docs code" if "```" in answer else "no code"
+
+
 def cmd_examples(args: argparse.Namespace) -> None:
     """Ask each framework's example questions and show how the self-check judged them."""
     keys = list(FRAMEWORKS) if args.framework == "all" else [args.framework]
@@ -162,8 +169,10 @@ def cmd_examples(args: argparse.Namespace) -> None:
                 held += result.status == "pending_review"
                 confidence = "-" if result.confidence is None else f"{result.confidence:.2f}"
                 reasons = ", ".join(result.review_reasons) or "-"
+                code = code_kind(result.answer or "")
                 print(
-                    f"{key:<12} {result.status:<15} conf={confidence:<5} {reasons:<20} {question}"
+                    f"{key:<12} {result.status:<15} conf={confidence:<5} {code:<12} "
+                    f"{reasons:<20} {question}"
                 )
         print(f"\n{total - held} of {total} answered without review")
 

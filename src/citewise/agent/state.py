@@ -88,9 +88,18 @@ class Classification(BaseModel):
     other_framework: str | None = None
 
 
+class Example(BaseModel):
+    """A short usage example the model wrote because no passage had a complete one."""
+
+    language: str = ""
+    code: str
+    based_on: list[int] = Field(default_factory=list)
+
+
 class Draft(BaseModel):
     answerable: bool = Field(description="False when the passages don't answer the question.")
     answer: str = Field(description="Markdown answer citing passages as [1], [2].")
+    example: Example | None = None
 
 
 class ClaimIssue(BaseModel):
