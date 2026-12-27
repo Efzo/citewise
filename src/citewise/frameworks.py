@@ -34,6 +34,9 @@ class Framework:
     issues_repo: str | None = None
     # Other names people use for it in a question, matched as whole words.
     aliases: tuple[str, ...] = field(default=())
+    # Words people still use for a feature the docs now call something else, as
+    # (word in the question, word the docs use). Added to the search query.
+    query_terms: tuple[tuple[str, str], ...] = field(default=())
 
     @property
     def sources_label(self) -> str:
@@ -59,7 +62,7 @@ FRAMEWORKS: dict[str, Framework] = {
             examples=(
                 "How do I run code after the response is sent?",
                 "How do I share a database session with Depends?",
-                "Why does my response model drop extra fields?",
+                "How do I keep a password out of the response with a response model?",
             ),
             issues_repo="fastapi/fastapi",
             aliases=("fast api",),
@@ -100,9 +103,11 @@ FRAMEWORKS: dict[str, Framework] = {
             examples=(
                 "When should I use a Client Component?",
                 "How do I revalidate cached data after a mutation?",
-                "How do I add middleware that redirects signed-out users?",
+                "How do I redirect signed-out users with Proxy?",
             ),
             aliases=("next.js", "next js", "app router", "pages router"),
+            # Next.js 16 renamed Middleware to Proxy; the middleware page is now a stub.
+            query_terms=(("middleware", "proxy"),),
         ),
         Framework(
             key="typescript",
@@ -204,6 +209,18 @@ def mentioned_framework(text: str, exclude: str | None = None) -> str | None:
             if match and (best is None or match.start() < best[0]):
                 best = (match.start(), framework.key)
     return best[1] if best else None
+
+
+def expand_query(query: str, framework: Framework) -> str:
+    """Add the docs' own word for any renamed feature the query names."""
+    lowered = query.lower()
+    extra = [
+        docs_word
+        for word, docs_word in framework.query_terms
+        if re.search(rf"\b{re.escape(word)}\b", lowered)
+        and not re.search(rf"\b{re.escape(docs_word)}\b", lowered)
+    ]
+    return " ".join([query, *extra]) if extra else query
 
 
 def get_framework(key: str) -> Framework:

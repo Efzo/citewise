@@ -33,7 +33,9 @@ set it to null.
 
 Also rewrite the question as a short search query: keep exact identifiers \
 (class names, function names, decorators, config keys, error messages, status codes) \
-and drop filler words.
+and drop filler words. People often describe a problem in their own words, so add the \
+terms the {framework.name} docs would use for the same topic (for example "filter" for \
+fields missing from a response), including a feature's current name if it was renamed.
 
 JSON shape: {{"category": "in_scope" | "off_topic", "search_query": string, \
 "other_framework": string | null}}"""

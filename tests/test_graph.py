@@ -88,6 +88,9 @@ def test_confident_answer_is_returned_without_review():
     assert output["answer"] == GOOD_DRAFT["answer"]
     assert [c["number"] for c in output["citations"]] == [1, 2]
     assert retriever.queries == [IN_SCOPE["search_query"]]  # searched with the rewrite
+    assert retriever.questions == [
+        "How do I run code after the response?"
+    ]  # and the question as asked, for the embedding
     assert [row["step"] for row in output["usage"]] == ["classify", "draft", "self_check"]
     assert graph.get_state(CONFIG).next == ()
 
@@ -307,3 +310,14 @@ def test_no_suggestion_for_the_current_framework_or_unrelated_questions():
     _, output, _, _, _ = run(fast=[same], question="What's the weather?")
     assert output["suggested_framework"] is None
     assert output["answer"] == declined_answer(get_framework("fastapi"))
+
+
+def test_search_adds_the_docs_word_for_a_renamed_feature():
+    rewrite = {"category": "in_scope", "search_query": "middleware redirect signed-out users"}
+    _, _, _, _, retriever = run(
+        fast=[rewrite, CONFIDENT],
+        answer=[GOOD_DRAFT],
+        question="How do I add middleware that redirects signed-out users?",
+        framework="nextjs",
+    )
+    assert retriever.queries == ["middleware redirect signed-out users proxy"]
