@@ -190,5 +190,39 @@ def chunk_sections(sections: list[Section], max_tokens: int = DEFAULT_MAX_TOKENS
     return chunks
 
 
-def chunk_markdown(markdown: str, max_tokens: int = DEFAULT_MAX_TOKENS) -> list[Chunk]:
-    return chunk_sections(split_sections(markdown), max_tokens=max_tokens)
+def merge_small_sections(
+    sections: list[Section], max_tokens: int = DEFAULT_MAX_TOKENS, min_tokens: int = 0
+) -> list[Section]:
+    """Join runs of short sections under one parent into one, up to ``max_tokens``.
+
+    API references put a heading on every method, so a page splits into hundreds of
+    sections of a line or two. Each chunk costs the same to store whatever its
+    length (the embedding is most of it), so short neighbours are joined: the
+    joined section keeps the first one's heading and anchor, and the others'
+    headings stay in the text as bold lines.
+    """
+    if min_tokens <= 0:
+        return sections
+    max_chars = max_tokens * CHARS_PER_TOKEN
+    merged: list[Section] = []
+    for section in sections:
+        if merged:
+            last = merged[-1]
+            parent = last.heading_path[:-1]
+            same_parent = section.heading_path[: len(parent)] == parent
+            joined_len = len(last.body) + len(section.body) + 64
+            if same_parent and estimate_tokens(last.body) < min_tokens and joined_len <= max_chars:
+                title = section.heading_path[-1] if section.heading_path else ""
+                label = f"**{title}**\n\n" if title else ""
+                last.body = f"{last.body}\n\n{label}{section.body}"
+                continue
+        merged.append(Section(list(section.heading_path), section.anchor, section.body))
+    return merged
+
+
+def chunk_markdown(
+    markdown: str, max_tokens: int = DEFAULT_MAX_TOKENS, min_tokens: int = 0
+) -> list[Chunk]:
+    """Chunk a page. ``min_tokens`` joins shorter neighbouring sections (see above)."""
+    sections = merge_small_sections(split_sections(markdown), max_tokens, min_tokens)
+    return chunk_sections(sections, max_tokens=max_tokens)

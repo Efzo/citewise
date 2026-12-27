@@ -56,10 +56,14 @@ def ingest_pages(
     framework: Framework,
     metadata: dict | None = None,
     max_tokens: int = DEFAULT_MAX_TOKENS,
+    min_tokens: int = 0,
     prune: bool = True,
     on_page: Callable[[IngestReport], None] | None = None,
 ) -> IngestReport:
     """Chunk and store a framework's pages, then remove the pages that are gone.
+
+    ``min_tokens`` joins short neighbouring sections into one chunk (see
+    ``chunking.merge_small_sections``); docs crawled from a site use it.
 
     An unchanged page keeps its chunks and their embeddings, so a refresh only
     costs embeddings for the pages that changed. Pruning runs only after every
@@ -68,7 +72,7 @@ def ingest_pages(
     report = IngestReport()
     seen = report.seen
     for page in pages:
-        chunks = chunk_markdown(page.markdown, max_tokens=max_tokens)
+        chunks = chunk_markdown(page.markdown, max_tokens=max_tokens, min_tokens=min_tokens)
         if not chunks or page.rel_path in seen:
             continue
         record = DocumentRecord(

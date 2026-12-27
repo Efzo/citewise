@@ -9,6 +9,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 TEST_DATABASE_URL = os.environ.get("CITEWISE_TEST_DATABASE_URL")
 
 _TABLES = (
+    "removed_frameworks",
     "index_jobs",
     "docs_sources",
     "review_queue",
@@ -43,5 +44,8 @@ def database_url() -> str:
 @pytest.fixture
 def conn(database_url: str):
     with connect(database_url) as connection:
-        connection.execute("TRUNCATE documents, docs_sources, index_jobs RESTART IDENTITY CASCADE")
+        connection.execute(
+            "TRUNCATE documents, docs_sources, index_jobs, removed_frameworks "
+            "RESTART IDENTITY CASCADE"
+        )
         yield connection

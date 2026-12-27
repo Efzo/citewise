@@ -1,6 +1,6 @@
 # Citewise
 
-**Cited, evaluated answers from official framework docs.** Citewise is a support agent for developers: pick a framework (FastAPI, NestJS, Next.js, TypeScript, Spring Boot, Django or Flask), ask a question, and get an answer drawn only from that framework's official documentation (plus closed GitHub issues for FastAPI). Every claim links to the passage it came from, answers the agent is unsure about go to a human reviewer, and an evaluation harness blocks any change that makes the answers worse.
+**Cited, evaluated answers from official framework docs.** Citewise is a support agent for developers: pick a framework (FastAPI, NestJS, Next.js, TypeScript, Spring Boot or Django, plus any docs you add from a link), ask a question, and get an answer drawn only from that framework's official documentation (plus closed GitHub issues for FastAPI). Every claim links to the passage it came from, answers the agent is unsure about go to a human reviewer, and an evaluation harness blocks any change that makes the answers worse.
 
 > **Status:** week 2 of 6. Retrieval (week 1) and the LangGraph agent with human review (week 2) are in place; the evaluation harness is next. See the [roadmap](#roadmap).
 
@@ -152,9 +152,11 @@ Limits that keep a crawl on target and affordable:
 
 - **Same site only**, and only paths under the docs folder: `/docs/` for `https://example.com/docs/intro` by default, editable as "Only pages under".
 - **300 pages by default** (`CRAWL_MAX_PAGES`; at most `CRAWL_MAX_PAGES_LIMIT`, 2,000), shallow pages first. HTML only, at most 3 MB a page; pages marked `noindex` and near-empty pages are skipped.
-- **Storage.** Neon's free plan allows 0.5 GB, and the seven built-in frameworks take about 300 MB. The page shows how much is used. A job won't start, and stops before going further, once the database reaches 90% of `STORAGE_LIMIT_MB` (512 by default; raise it after upgrading the plan). A 300-page site is typically 2,000 to 2,500 chunks, about 40 to 50 MB with the vector index.
+- **Storage.** Neon's free plan allows 0.5 GB. The page shows how much the data uses. A job won't start, and stops before going further, once that reaches 90% of `STORAGE_LIMIT_MB` (512 by default; raise it after upgrading the plan). Space that deleted rows left inside the tables counts as free, since new rows reuse it first (measured with `pgstattuple`, which migration 0005 installs). Most of each passage's storage is its embedding (about 21 KB a passage with the vector index), so on a crawled site short sections under one heading are joined into passages of at least about 250 tokens (`WEB_MIN_TOKENS`); API references made of many one-line methods take about 40% less room this way. A 300-page site is typically 1,500 to 2,500 passages, about 30 to 50 MB.
 - **Cost.** Embedding a 300-page site is about half a million tokens, around a cent with `text-embedding-3-small`. A refresh of unchanged docs costs nothing but the crawl.
 - **Who can start one.** Only you: otherwise anyone could make Citewise crawl and spend embedding credit. The page signs you in with GitHub, and only the accounts in `ADMIN_GITHUB_LOGINS` get in (see "Signing in" below). The admin token still works for scripts and as a fallback. The page isn't linked from the question page.
+
+**Removing docs.** The **Remove** button beside a framework deletes its pages and passages and takes it out of the picker; a built-in framework stays hidden until you index it again. `citewise remove-docs KEY` does the same from the command line, then gives the space back so the database's size drops: it VACUUMs, drops and rebuilds the search indexes, and rewrites the tables when the copy fits under the limit (answers are slower for a minute or two while it runs). `citewise storage --shrink` does that last part alone.
 
 Pasting a link fills in the form: Citewise reads that one page and suggests a name, the part of the site to index, the code language, a one-line description and three example questions (`POST /v1/admin/suggest`; the fast model writes the description and questions when its key is set, otherwise they come from the page title and code blocks). The suggestions are highlighted and editable. A link inside docs Citewise already has turns the button into **Refresh <name>**.
 
@@ -248,6 +250,8 @@ The agent needs a key for the provider in `ANSWER_MODEL` and `FAST_MODEL` (Anthr
 | `citewise ingest-docs [--framework KEY\|all] [--path DIR] [--ref REF]` | Loads a built-in framework's docs (FastAPI by default) from a local checkout or a fresh sparse clone; removes pages deleted upstream. Doesn't embed; run `embed` after. |
 | `citewise add-docs URL --name NAME [--prefix PATH] [--max-pages N] [--language L]` | Crawls a docs site, indexes and embeds it, and adds it to the picker (or refreshes it if Citewise has it). Runs here, not in GitHub Actions. |
 | `citewise refresh-docs KEY` | Re-reads a framework's docs (its repository, or its site if added from a link) and embeds only what changed. |
+| `citewise remove-docs KEY [--yes]` | Deletes a framework's pages and passages, takes it out of the picker, gives the space back and prints storage before and after. |
+| `citewise storage [--vacuum\|--shrink]` | Prints storage use; `--shrink` gives space freed by deleted rows back so the database's size drops. |
 | `citewise jobs` | Lists recent index jobs and how they ended. |
 | `citewise run-job ID` | Runs a queued index job (what the Index docs workflow calls). |
 | `citewise ingest-issues [--max-issues N] [--since DATE]` | Loads closed issues, newest activity first. |

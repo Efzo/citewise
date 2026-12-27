@@ -188,17 +188,65 @@ function renderOverview() {
         el("td", { class: "source", title: framework.source, text: framework.source }),
         el("td", { class: "num", text: formatCount(framework.documents) }),
         el("td", { class: "num", text: formatCount(framework.indexed_chunks) }),
-        el("td", {}, button),
+        el(
+          "td",
+          { class: "row-actions" },
+          button,
+          el("button", {
+            type: "button",
+            class: "small-button quiet",
+            "data-remove": framework.key,
+            "data-name": framework.name,
+            "data-passages": String(framework.indexed_chunks),
+            disabled: busy.has(framework.key),
+            text: "Remove",
+            "aria-label": `Remove ${framework.name}`,
+          }),
+        ),
       );
     }),
+    // Added from a link but never finished: offer to clear them away.
+    ...overview.pending.map((source) =>
+      el(
+        "tr",
+        { class: "pending-row" },
+        el(
+          "td",
+          {},
+          el("span", { class: "fw-name", text: source.name }),
+          el("span", { class: "origin", text: "not in the picker" }),
+        ),
+        el("td", { class: "source", text: "first index didn't finish" }),
+        el("td", { class: "num", text: "–" }),
+        el("td", { class: "num", text: "–" }),
+        el(
+          "td",
+          { class: "row-actions" },
+          el("button", {
+            type: "button",
+            class: "small-button quiet",
+            "data-remove": source.key,
+            "data-name": source.name,
+            "data-passages": "0",
+            disabled: busy.has(source.key),
+            text: "Remove",
+            "aria-label": `Remove ${source.name}`,
+          }),
+        ),
+      ),
+    ),
   );
 
   const share = Math.min(1, storage.used_mb / storage.limit_mb);
   $("#storage").classList.toggle("near", storage.near_limit);
   $("#storage-fill").style.width = `${(share * 100).toFixed(1)}%`;
   $("#storage-label").textContent =
-    `${Math.round(storage.used_mb)} MB of ${storage.limit_mb} MB` +
+    `${Math.round(storage.used_mb)} MB of ${storage.limit_mb} MB in use` +
     (storage.near_limit ? ", nearly full" : "");
+  $("#storage").title =
+    storage.reusable_mb >= 1
+      ? `${Math.round(storage.on_disk_mb)} MB on disk, of which ${Math.round(storage.reusable_mb)} MB was freed by removed pages and is reused first.`
+      : `${Math.round(storage.on_disk_mb)} MB on disk.`;
 
   const note = $("#runner-note");
   const notes = [];
@@ -206,9 +254,6 @@ function renderOverview() {
     notes.push(
       "Indexing can't start yet: set GITHUB_DISPATCH_TOKEN in Vercel so this page can start the Index docs workflow.",
     );
-  }
-  if (overview.pending.length) {
-    notes.push(`Not in the picker yet: ${overview.pending.join(", ")}.`);
   }
   note.hidden = notes.length === 0;
   note.textContent = notes.join(" ");
@@ -626,12 +671,45 @@ addForm.addEventListener("submit", async (event) => {
 });
 
 $("#frameworks").addEventListener("click", (event) => {
+  const remove = event.target.closest("[data-remove]");
+  if (remove) {
+    removeFramework(remove);
+    return;
+  }
   const button = event.target.closest("[data-refresh]");
   if (!button) return;
   button.disabled = true;
   button.textContent = "Starting";
   start({ framework: button.dataset.refresh });
 });
+
+async function removeFramework(button) {
+  const { remove: key, name, passages } = button.dataset;
+  const count = Number(passages);
+  const what = count ? `its ${formatCount(count)} passages` : "what it stored";
+  if (!confirm(`Remove ${name}? This deletes ${what} from the database and takes it out of the picker.`)) {
+    return;
+  }
+  button.disabled = true;
+  button.textContent = "Removing";
+  addError.textContent = "";
+  try {
+    const removed = await api(`/v1/admin/frameworks/${encodeURIComponent(key)}`, { method: "DELETE" });
+    $("#remove-note").hidden = false;
+    $("#remove-note").textContent =
+      `Removed ${removed.name}: ${formatCount(removed.documents)} pages and ${formatCount(removed.passages)} passages. ` +
+      `${Math.round(removed.storage.used_mb)} MB of ${removed.storage.limit_mb} MB now in use.`;
+    await refresh();
+  } catch (error) {
+    if (error.status === 401) {
+      signInExpired();
+      return;
+    }
+    $("#remove-note").hidden = false;
+    $("#remove-note").textContent = sentence(error.message);
+    if (overview) renderOverview();
+  }
+}
 
 // Start -------------------------------------------------------------------------------
 

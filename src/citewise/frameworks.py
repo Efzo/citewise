@@ -269,15 +269,22 @@ class FrameworkRegistry(Mapping[str, Framework]):
     def items(self) -> list[tuple[str, Framework]]:  # type: ignore[override]
         return list(self._all.items())
 
-    def set_added(self, frameworks: Iterable[Framework]) -> None:
-        merged = dict(self._built_in)
+    def set_added(self, frameworks: Iterable[Framework], removed: Iterable[str] = ()) -> None:
+        """Replace the added frameworks, and hide the built-in ones in ``removed``."""
+        hidden = set(removed)
+        merged = {key: f for key, f in self._built_in.items() if key not in hidden}
         for framework in frameworks:
             if framework.key not in self._built_in:
                 merged[framework.key] = framework
         self._all = merged
 
-    def set_loader(self, loader: Callable[[], Iterable[Framework]] | None) -> None:
-        """Where added frameworks come from (the database); None turns loading off."""
+    def set_loader(
+        self, loader: Callable[[], tuple[Iterable[Framework], Iterable[str]]] | None
+    ) -> None:
+        """Where added and removed frameworks come from (the database); None turns it off.
+
+        The loader returns (frameworks added from a link, keys of removed built-ins).
+        """
         self._loader = loader
         self._loaded_at = 0.0
         if loader is None:
@@ -298,11 +305,12 @@ class FrameworkRegistry(Mapping[str, Framework]):
             if max_age_seconds and time.monotonic() - self._loaded_at < max_age_seconds:
                 return True
             try:
-                frameworks = list(loader())
+                frameworks, removed = loader()
+                frameworks, removed = list(frameworks), list(removed)
             except Exception:  # the loader logs its own errors
                 self._loaded_at = time.monotonic()  # don't retry on every request
                 return False
-            self.set_added(frameworks)
+            self.set_added(frameworks, removed)
             self._loaded_at = time.monotonic()
         return True
 
