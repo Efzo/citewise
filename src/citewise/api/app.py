@@ -3,7 +3,8 @@
 A public question page at ``/``, health checks, a retrieval endpoint for
 inspecting search results, and the agent: ask a question, then (for answers the
 agent wasn't sure of) list the review queue and approve, edit or reject a paused
-answer.
+answer. An admin page at ``/admin`` adds a framework's docs from a link, or
+refreshes one, through a background job (see ``citewise.indexjobs``).
 """
 
 import logging
@@ -36,14 +37,41 @@ from citewise.agent.runtime import build_agent_service
 from citewise.api.ratelimit import RateLimiter, client_key
 from citewise.config import Settings, get_settings
 from citewise.db import connect, open_pool
+from citewise.docsources import (
+    JobConflict,
+    install_registry_loader,
+    list_jobs,
+    storage_use,
+    update_job,
+)
+from citewise.docsources import get_job as get_index_job
 from citewise.embeddings import get_embedder
 from citewise.frameworks import DEFAULT_FRAMEWORK, FRAMEWORKS, get_framework
+from citewise.indexjobs import DispatchError, IndexRequest, StorageFull, dispatch, request_index
 from citewise.models import ModelOutputError
 from citewise.retrieval import hybrid_search
 
 log = logging.getLogger(__name__)
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+# How long the list of frameworks added from a link is cached per server instance.
+REGISTRY_MAX_AGE_SECONDS = 60
+_registry_lock = threading.Lock()
+_registry_url: str | None = None
+
+
+def use_registry(settings: SettingsDep) -> None:
+    """Make sure frameworks added from a link are known before a request uses them."""
+    global _registry_url
+    with _registry_lock:
+        if settings.database_url != _registry_url:
+            install_registry_loader(settings.database_url)
+            _registry_url = settings.database_url
+    FRAMEWORKS.refresh(max_age_seconds=REGISTRY_MAX_AGE_SECONDS)
+
+
+RegistryDep = Depends(use_registry)
 
 
 @asynccontextmanager
@@ -88,6 +116,14 @@ def question_page() -> HTMLResponse:
     """The public page: ask a FastAPI question and read the cited answer."""
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     return HTMLResponse(html.replace("{{VERSION}}", __version__), headers=_PAGE_HEADERS)
+
+
+@app.get("/admin", response_class=HTMLResponse, include_in_schema=False)
+def admin_page() -> HTMLResponse:
+    """Add docs from a link. The page itself is static; its API calls need the token."""
+    html = (WEB_DIR / "admin.html").read_text(encoding="utf-8")
+    headers = {**_PAGE_HEADERS, "X-Robots-Tag": "noindex"}
+    return HTMLResponse(html.replace("{{VERSION}}", __version__), headers=headers)
 
 
 @app.get("/health", tags=["health"])
@@ -161,7 +197,12 @@ class FrameworkInfo(BaseModel):
     )
 
 
-@app.get("/v1/frameworks", response_model=list[FrameworkInfo], tags=["retrieval"])
+@app.get(
+    "/v1/frameworks",
+    response_model=list[FrameworkInfo],
+    tags=["retrieval"],
+    dependencies=[RegistryDep],
+)
 def list_frameworks(settings: SettingsDep) -> list[FrameworkInfo]:
     """The frameworks Citewise knows, with how many passages of each are searchable."""
     counts: dict[str, int] | None = None
@@ -211,7 +252,9 @@ class SearchResponse(BaseModel):
     results: list[Citation]
 
 
-@app.post("/v1/search", response_model=SearchResponse, tags=["retrieval"])
+@app.post(
+    "/v1/search", response_model=SearchResponse, tags=["retrieval"], dependencies=[RegistryDep]
+)
 def search(request: SearchRequest, settings: SettingsDep) -> SearchResponse:
     """Run hybrid retrieval and return the ranked, citable passages."""
     if not settings.database_url:
@@ -399,7 +442,7 @@ class ReviewDetail(ReviewSummary):
     "/v1/ask",
     response_model=AskResponse,
     tags=["agent"],
-    dependencies=[Depends(limit_asks)],
+    dependencies=[RegistryDep, Depends(limit_asks)],
 )
 def ask(request: AskRequest, agent: AgentDep) -> AskResponse:
     """Answer a question with citations, or hold the answer for human review."""
@@ -471,3 +514,221 @@ def decide_review(thread_id: str, decision: ReviewDecision, agent: AgentDep) -> 
     except InvalidDecision as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return AskResponse.from_result(result)
+
+
+# Admin: docs from a link -------------------------------------------------------------
+
+
+class IndexJob(BaseModel):
+    id: int
+    framework: str
+    kind: Literal["add", "refresh"]
+    status: Literal["queued", "running", "succeeded", "failed"]
+    stage: str
+    pages_found: int
+    pages_done: int
+    pages_changed: int
+    pages_removed: int
+    chunks_to_embed: int
+    chunks_embedded: int
+    message: str
+    run_url: str | None
+    created_at: str
+    started_at: str | None
+    finished_at: str | None
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: dict) -> "IndexJob":
+        return cls(
+            **{
+                key: (value.isoformat() if hasattr(value, "isoformat") else value)
+                for key, value in row.items()
+            }
+        )
+
+
+class AdminFramework(BaseModel):
+    key: str
+    name: str
+    origin: Literal["built-in", "link"]
+    source: str = Field(description="The docs repository, or the site a link was crawled from.")
+    documents: int
+    indexed_chunks: int
+
+
+class StorageInfo(BaseModel):
+    used_mb: float
+    limit_mb: int
+    stop_ratio: float
+    near_limit: bool
+
+
+class AdminOverview(BaseModel):
+    frameworks: list[AdminFramework]
+    pending: list[str] = Field(description="Frameworks added from a link that aren't ready yet.")
+    storage: StorageInfo
+    jobs: list[IndexJob]
+    runner: Literal["github", "inline"]
+    runner_ready: bool
+    max_pages_default: int
+    max_pages_limit: int
+
+
+class IndexBody(BaseModel):
+    url: str | None = Field(default=None, max_length=500, description="A docs link.")
+    name: str | None = Field(default=None, max_length=60)
+    framework: str | None = Field(
+        default=None, max_length=40, description="Refresh this framework from its own source."
+    )
+    language: str = Field(default="", max_length=40)
+    description: str = Field(default="", max_length=300)
+    path_prefix: str | None = Field(default=None, max_length=200)
+    max_pages: int | None = Field(default=None, ge=1)
+    examples: list[str] = Field(default_factory=list, max_length=3)
+
+
+class IndexStarted(BaseModel):
+    framework: str
+    name: str
+    kind: Literal["add", "refresh"]
+    job: IndexJob
+
+
+def _admin_connection(settings: Settings) -> psycopg.Connection:
+    if not settings.database_url:
+        raise HTTPException(status_code=503, detail="DATABASE_URL not set")
+    return connect(settings.database_url)
+
+
+def _not_migrated() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail="the database needs the new tables: run `citewise migrate` against it once",
+    )
+
+
+@app.get(
+    "/v1/admin/overview",
+    response_model=AdminOverview,
+    tags=["admin"],
+    dependencies=[ReviewerDep, RegistryDep],
+)
+def admin_overview(settings: SettingsDep) -> AdminOverview:
+    """Every framework with its indexed passages, storage use and the recent index jobs."""
+    try:
+        with _admin_connection(settings) as conn:
+            counts = {
+                row["framework"]: row
+                for row in conn.execute(
+                    """
+                    SELECT d.framework, count(DISTINCT d.id) AS documents,
+                           count(c.embedding) AS chunks
+                    FROM documents d LEFT JOIN chunks c ON c.document_id = d.id
+                    WHERE d.source = 'docs'
+                    GROUP BY d.framework
+                    """
+                )
+            }
+            pending = [
+                row["name"]
+                for row in conn.execute(
+                    "SELECT name FROM docs_sources WHERE ready_at IS NULL ORDER BY created_at"
+                )
+            ]
+            storage = storage_use(conn, settings.storage_limit_mb, settings.storage_stop_ratio)
+            jobs = list_jobs(conn, limit=10)
+    except psycopg.errors.UndefinedTable as error:
+        raise _not_migrated() from error
+    return AdminOverview(
+        frameworks=[
+            AdminFramework(
+                key=framework.key,
+                name=framework.name,
+                origin="link" if framework.added_from_link else "built-in",
+                source=framework.docs.describe,
+                documents=counts.get(framework.key, {}).get("documents", 0),
+                indexed_chunks=counts.get(framework.key, {}).get("chunks", 0),
+            )
+            for framework in FRAMEWORKS.values()
+        ],
+        pending=pending,
+        storage=StorageInfo(
+            used_mb=round(storage.used_bytes / 1_048_576, 1),
+            limit_mb=settings.storage_limit_mb,
+            stop_ratio=settings.storage_stop_ratio,
+            near_limit=storage.near_limit,
+        ),
+        jobs=[IndexJob.from_row(row) for row in jobs],
+        runner=settings.index_runner,
+        runner_ready=settings.index_runner == "inline"
+        or settings.github_dispatch_token is not None,
+        max_pages_default=settings.crawl_max_pages,
+        max_pages_limit=settings.crawl_max_pages_limit,
+    )
+
+
+@app.post(
+    "/v1/admin/index",
+    response_model=IndexStarted,
+    status_code=202,
+    tags=["admin"],
+    dependencies=[ReviewerDep, RegistryDep],
+)
+def start_index(body: IndexBody, settings: SettingsDep) -> IndexStarted:
+    """Index a framework's docs from a link, or refresh one Citewise already has.
+
+    A link inside a framework Citewise has (or a name it knows) refreshes that
+    framework; anything else adds a new one. The work runs in the background:
+    poll GET /v1/admin/jobs/{id} for progress.
+    """
+    request = IndexRequest(
+        url=body.url.strip() if body.url and body.url.strip() else None,
+        name=body.name,
+        framework=body.framework,
+        language=body.language,
+        description=body.description,
+        path_prefix=body.path_prefix,
+        max_pages=body.max_pages,
+        examples=body.examples,
+    )
+    try:
+        with _admin_connection(settings) as conn:
+            plan = request_index(conn, request, settings)
+            try:
+                dispatch(plan.job["id"], settings)
+            except DispatchError as error:
+                update_job(conn, plan.job["id"], status="failed", message=str(error))
+                raise HTTPException(status_code=503, detail=str(error)) from error
+            job = get_index_job(conn, plan.job["id"])
+    except psycopg.errors.UndefinedTable as error:
+        raise _not_migrated() from error
+    except JobConflict as error:
+        raise HTTPException(
+            status_code=409, detail=f"{error} is already being indexed; wait for that job"
+        ) from error
+    except StorageFull as error:
+        raise HTTPException(status_code=507, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return IndexStarted(
+        framework=plan.framework, name=plan.name, kind=plan.kind, job=IndexJob.from_row(job)
+    )
+
+
+@app.get(
+    "/v1/admin/jobs/{job_id}",
+    response_model=IndexJob,
+    tags=["admin"],
+    dependencies=[ReviewerDep],
+)
+def get_job_status(job_id: int, settings: SettingsDep) -> IndexJob:
+    """One index job's progress."""
+    try:
+        with _admin_connection(settings) as conn:
+            job = get_index_job(conn, job_id)
+    except psycopg.errors.UndefinedTable as error:
+        raise _not_migrated() from error
+    if job is None:
+        raise HTTPException(status_code=404, detail="no such job")
+    return IndexJob.from_row(job)

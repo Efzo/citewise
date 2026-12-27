@@ -23,8 +23,10 @@ from citewise.agent import (
 from citewise.agent.runtime import build_agent_service
 from citewise.config import get_settings
 from citewise.db import apply_migrations, connect, open_pool
+from citewise.docsources import JobConflict, install_registry_loader, list_jobs
 from citewise.embeddings import get_embedder
-from citewise.frameworks import DEFAULT_FRAMEWORK, FRAMEWORKS, get_framework
+from citewise.frameworks import BUILT_IN, DEFAULT_FRAMEWORK, FRAMEWORKS, get_framework
+from citewise.indexjobs import IndexRequest, StorageFull, mark_failed, request_index, run_job
 from citewise.ingest import sources
 from citewise.ingest.issues import GitHubClient
 from citewise.ingest.pipeline import embed_pending, ingest_docs, ingest_issues
@@ -38,12 +40,14 @@ def cmd_migrate(args: argparse.Namespace) -> None:
 
 def cmd_ingest_docs(args: argparse.Namespace) -> None:
     settings = get_settings()
-    keys = list(FRAMEWORKS) if args.framework == "all" else [args.framework]
+    keys = list(BUILT_IN) if args.framework == "all" else [args.framework]
     if args.path and len(keys) > 1:
         raise ValueError("--path needs a single --framework")
     database_url = settings.require_database_url()
     for key in keys:
         framework = get_framework(key)
+        if framework.added_from_link:
+            raise ValueError(f"{framework.name} was added from a link; use refresh-docs {key}")
         cleanup = None
         if args.path:
             repo_root, commit = Path(args.path), None
@@ -172,8 +176,64 @@ def cmd_examples(args: argparse.Namespace) -> None:
 
 def cmd_frameworks(args: argparse.Namespace) -> None:
     for framework in FRAMEWORKS.values():
+        origin = "link" if framework.added_from_link else "built-in"
+        print(f"{framework.key:<14} {framework.name:<16} {origin:<8} {framework.docs.describe}")
+
+
+def _index_now(request: IndexRequest, args: argparse.Namespace) -> None:
+    """Queue an index job and run it here, printing where it ends up."""
+    settings = get_settings()
+    with connect(settings.require_database_url()) as conn:
+        try:
+            plan = request_index(conn, request, settings)
+        except JobConflict as error:
+            raise RuntimeError(f"{error} is already being indexed") from error
+        except StorageFull as error:
+            raise RuntimeError(str(error)) from error
+    verb = "Refreshing" if plan.kind == "refresh" else "Adding"
+    print(f"{verb} {plan.name} (job {plan.job['id']}) ...")
+    if args.queue_only:
+        print("queued; start it with `citewise run-job` or the Index docs workflow")
+        return
+    job = run_job(plan.job["id"], settings)
+    print(f"{plan.name}: {job['message']}")
+
+
+def cmd_add_docs(args: argparse.Namespace) -> None:
+    _index_now(
+        IndexRequest(
+            url=args.url,
+            name=args.name,
+            language=args.language or "",
+            description=args.description or "",
+            path_prefix=args.prefix,
+            max_pages=args.max_pages,
+            examples=args.example or [],
+        ),
+        args,
+    )
+
+
+def cmd_refresh_docs(args: argparse.Namespace) -> None:
+    _index_now(IndexRequest(framework=args.framework), args)
+
+
+def cmd_run_job(args: argparse.Namespace) -> None:
+    settings = get_settings()
+    if args.fail:
+        mark_failed(args.job_id, settings, args.fail)
+        return
+    job = run_job(args.job_id, settings)
+    print(f"job {job['id']} {job['status']}: {job['message']}")
+
+
+def cmd_jobs(args: argparse.Namespace) -> None:
+    with connect(get_settings().require_database_url()) as conn:
+        jobs = list_jobs(conn, limit=args.limit)
+    for job in jobs:
         print(
-            f"{framework.key:<12} {framework.name:<12} {framework.docs.repo}@{framework.docs.ref}"
+            f"{job['id']:>4}  {job['created_at']:%Y-%m-%d %H:%M}  {job['framework']:<14} "
+            f"{job['kind']:<8} {job['status']:<10} {job['stage']:<10} {job['message']}"
         )
 
 
@@ -210,11 +270,11 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("migrate", help="apply database migrations").set_defaults(func=cmd_migrate)
 
     choices = [*FRAMEWORKS]
-    docs = commands.add_parser("ingest-docs", help="load a framework's documentation")
+    docs = commands.add_parser("ingest-docs", help="load a built-in framework's documentation")
     docs.add_argument(
         "--framework",
         default=DEFAULT_FRAMEWORK,
-        choices=[*choices, "all"],
+        choices=[*BUILT_IN, "all"],
         help="which framework's docs to load (default: fastapi)",
     )
     docs.add_argument("--path", help="a local checkout of the docs repo (skips cloning)")
@@ -224,6 +284,39 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("frameworks", help="list the frameworks Citewise knows").set_defaults(
         func=cmd_frameworks
     )
+
+    add = commands.add_parser(
+        "add-docs", help="crawl a docs site from a link and add it (or refresh it if known)"
+    )
+    add.add_argument("url", help="a link to the docs, e.g. https://docs.astro.build/en/")
+    add.add_argument("--name", help="the framework's name, e.g. Astro")
+    add.add_argument("--language", help="the language its code examples use, e.g. TypeScript")
+    add.add_argument("--description", help="one line on what it covers (for routing questions)")
+    add.add_argument(
+        "--prefix", help="only index pages under this path (default: the first folder)"
+    )
+    add.add_argument("--max-pages", type=int, help="most pages to index (default 300)")
+    add.add_argument("--example", action="append", help="an example question (up to 3)")
+    add.add_argument("--queue-only", action="store_true", help="queue the job without running it")
+    add.set_defaults(func=cmd_add_docs)
+
+    refresh = commands.add_parser(
+        "refresh-docs", help="re-read a framework's docs and re-embed only what changed"
+    )
+    refresh.add_argument("framework", choices=choices)
+    refresh.add_argument("--queue-only", action="store_true")
+    refresh.set_defaults(func=cmd_refresh_docs)
+
+    run_job_parser = commands.add_parser("run-job", help="run a queued index job (the workflow)")
+    run_job_parser.add_argument("job_id", type=int)
+    run_job_parser.add_argument(
+        "--fail", metavar="MESSAGE", help="record the job as failed instead of running it"
+    )
+    run_job_parser.set_defaults(func=cmd_run_job)
+
+    jobs = commands.add_parser("jobs", help="list recent index jobs")
+    jobs.add_argument("--limit", type=int, default=10)
+    jobs.set_defaults(func=cmd_jobs)
 
     issues = commands.add_parser("ingest-issues", help="load closed FastAPI issues")
     issues.add_argument("--max-issues", type=int, default=500)
@@ -275,6 +368,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
+    # Frameworks added from a link are valid --framework choices too.
+    database_url = get_settings().database_url
+    if database_url:
+        install_registry_loader(database_url)
+        FRAMEWORKS.refresh()
     args = build_parser().parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s %(message)s"

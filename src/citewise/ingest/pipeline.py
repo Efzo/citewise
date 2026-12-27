@@ -2,6 +2,7 @@
 
 import logging
 from collections import Counter
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +14,7 @@ from citewise.embeddings import Embedder, embedding_input
 from citewise.frameworks import Framework, get_framework
 from citewise.ingest import sources
 from citewise.ingest.chunking import DEFAULT_MAX_TOKENS, chunk_markdown, chunk_sections
+from citewise.ingest.docs import DocPage
 from citewise.ingest.issues import GitHubClient, issue_sections
 from citewise.ingest.store import (
     DocumentRecord,
@@ -29,6 +31,15 @@ class IngestReport:
     results: Counter = field(default_factory=Counter)
     chunks: int = 0
     removed: int = 0
+    seen: set[str] = field(default_factory=set, repr=False)
+
+    @property
+    def pages(self) -> int:
+        return sum(self.results.values())
+
+    @property
+    def changed(self) -> int:
+        return self.results["inserted"] + self.results["updated"]
 
     def __str__(self) -> str:
         parts = [f"{name}={count}" for name, count in sorted(self.results.items())]
@@ -36,6 +47,49 @@ class IngestReport:
         if self.removed:
             parts.append(f"removed={self.removed}")
         return " ".join(parts)
+
+
+def ingest_pages(
+    conn: psycopg.Connection,
+    pages: Iterable[DocPage],
+    *,
+    framework: Framework,
+    metadata: dict | None = None,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+    prune: bool = True,
+    on_page: Callable[[IngestReport], None] | None = None,
+) -> IngestReport:
+    """Chunk and store a framework's pages, then remove the pages that are gone.
+
+    An unchanged page keeps its chunks and their embeddings, so a refresh only
+    costs embeddings for the pages that changed. Pruning runs only after every
+    page was read: a crawl that fails halfway never deletes anything.
+    """
+    report = IngestReport()
+    seen = report.seen
+    for page in pages:
+        chunks = chunk_markdown(page.markdown, max_tokens=max_tokens)
+        if not chunks or page.rel_path in seen:
+            continue
+        record = DocumentRecord(
+            source="docs",
+            external_id=page.rel_path,
+            title=page.title,
+            url=page.url,
+            chunks=chunks,
+            metadata=dict(metadata or {}),
+            framework=framework.key,
+        )
+        _, result = upsert_document(conn, record)
+        seen.add(page.rel_path)
+        report.results[result] += 1
+        report.chunks += len(chunks)
+        log.debug("%s %s (%d chunks)", result, page.rel_path, len(chunks))
+        if on_page:
+            on_page(report)
+    if prune and seen:
+        report.removed = delete_missing_docs(conn, seen, framework=framework.key)
+    return report
 
 
 def ingest_docs(
@@ -46,32 +100,19 @@ def ingest_docs(
     commit: str | None = None,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     prune: bool = True,
+    on_page: Callable[[IngestReport], None] | None = None,
 ) -> IngestReport:
-    """Load one framework's documentation checkout (FastAPI by default)."""
+    """Load one built-in framework's documentation checkout (FastAPI by default)."""
     framework = framework or get_framework("fastapi")
-    report = IngestReport()
-    seen: set[str] = set()
-    for page in sources.iter_pages(repo_root, framework):
-        chunks = chunk_markdown(page.markdown, max_tokens=max_tokens)
-        if not chunks:
-            continue
-        record = DocumentRecord(
-            source="docs",
-            external_id=page.rel_path,
-            title=page.title,
-            url=page.url,
-            chunks=chunks,
-            metadata={"commit": commit, "repo": framework.docs.repo},
-            framework=framework.key,
-        )
-        _, result = upsert_document(conn, record)
-        seen.add(page.rel_path)
-        report.results[result] += 1
-        report.chunks += len(chunks)
-        log.debug("%s %s (%d chunks)", result, page.rel_path, len(chunks))
-    if prune and seen:
-        report.removed = delete_missing_docs(conn, seen, framework=framework.key)
-    return report
+    return ingest_pages(
+        conn,
+        sources.iter_pages(repo_root, framework),
+        framework=framework,
+        metadata={"commit": commit, "repo": framework.docs.describe},
+        max_tokens=max_tokens,
+        prune=prune,
+        on_page=on_page,
+    )
 
 
 def ingest_issues(
@@ -119,8 +160,14 @@ def embed_pending(
     *,
     batch_size: int = 64,
     limit: int | None = None,
+    framework: str | None = None,
+    on_batch: Callable[[int], None] | None = None,
 ) -> int:
-    """Embed chunks that have no embedding, or one from a different model."""
+    """Embed chunks that have no embedding, or one from a different model.
+
+    ``framework`` limits it to one framework's chunks; ``on_batch`` is called with
+    the running total after each batch.
+    """
     done = 0
     while limit is None or done < limit:
         size = batch_size if limit is None else min(batch_size, limit - done)
@@ -128,11 +175,12 @@ def embed_pending(
             """
             SELECT c.id, c.heading, c.content, d.title
             FROM chunks c JOIN documents d ON d.id = c.document_id
-            WHERE c.embedding IS NULL OR c.embedding_model IS DISTINCT FROM %s
+            WHERE (c.embedding IS NULL OR c.embedding_model IS DISTINCT FROM %s)
+              AND (%s::text IS NULL OR c.framework = %s)
             ORDER BY c.id
             LIMIT %s
             """,
-            (embedder.model, size),
+            (embedder.model, framework, framework, size),
         ).fetchall()
         if not rows:
             break
@@ -149,4 +197,15 @@ def embed_pending(
             )
         done += len(rows)
         log.debug("embedded %d chunks", done)
+        if on_batch:
+            on_batch(done)
     return done
+
+
+def pending_embeddings(conn: psycopg.Connection, embedder: Embedder, framework: str) -> int:
+    """How many of a framework's chunks still need an embedding from this model."""
+    return conn.execute(
+        "SELECT count(*) AS n FROM chunks WHERE framework = %s "
+        "AND (embedding IS NULL OR embedding_model IS DISTINCT FROM %s)",
+        (framework, embedder.model),
+    ).fetchone()["n"]

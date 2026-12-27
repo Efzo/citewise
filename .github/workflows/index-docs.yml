@@ -1,0 +1,44 @@
+name: Index docs
+
+# Started by the docs library page (/admin) through the GitHub API, one run per
+# index job. The job's settings and progress live in the database; this run only
+# needs the job's id.
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "Index job id (the docs library page creates it)"
+        required: true
+        type: string
+
+run-name: Index docs (job ${{ inputs.job_id }})
+
+# One crawl at a time: jobs share the database and its storage allowance.
+concurrency:
+  group: index-docs
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      JOB_ID: ${{ inputs.job_id }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked --no-dev
+      - name: Apply database migrations
+        run: uv run citewise migrate
+      - name: Run the index job
+        run: uv run citewise run-job "$JOB_ID"
+      - name: Record a run that stopped early
+        if: failure() || cancelled()
+        run: uv run citewise run-job "$JOB_ID" --fail "the background run stopped before finishing"
