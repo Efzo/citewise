@@ -17,6 +17,7 @@ def test_root_serves_the_question_page():
     assert response.headers["content-type"].startswith("text/html")
     assert '<form id="ask-form"' in response.text
     assert f"Citewise v{__version__}" in response.text
+    assert "Citewise a Product of Efosa Ojomo Consultancy" in response.text
     assert "{{VERSION}}" not in response.text
 
 

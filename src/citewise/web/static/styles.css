@@ -878,6 +878,10 @@ a.source-card:hover .source-title,
   font-size: 13px;
 }
 
+.maker {
+  color: var(--ink-2);
+}
+
 /* Narrow screens ---------------------------------------------------------------- */
 
 @media (max-width: 860px) {
