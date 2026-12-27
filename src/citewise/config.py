@@ -48,6 +48,27 @@ class Settings(BaseSettings):
     # every framework live in citewise/frameworks.py.
     fastapi_repo: str = "fastapi/fastapi"
 
+    # Adding docs from a link (the admin page at /admin, or `citewise add-docs`).
+    # "github" runs each index job in the repository's "Index docs" GitHub Actions
+    # workflow, which suits Vercel: a crawl takes minutes, longer than a request may
+    # run. "inline" runs it in a thread of this process, for local development only.
+    index_runner: Literal["github", "inline"] = "github"
+    # A fine-grained GitHub token with "Actions: read and write" on the repository
+    # below, used only to start the workflow. (Not named GITHUB_REPOSITORY and so on:
+    # GitHub Actions sets those itself, for whichever workflow is running.)
+    github_dispatch_token: SecretStr | None = None
+    index_github_repo: str = "Efzo/citewise"
+    index_workflow: str = "index-docs.yml"
+    index_workflow_ref: str = "main"
+    # The database's storage allowance (Neon's free plan is 0.5 GB). A job won't
+    # start, and stops, once the database reaches storage_stop_ratio of it.
+    storage_limit_mb: int = 512
+    storage_stop_ratio: float = 0.9
+    # Crawl limits for docs added from a link.
+    crawl_max_pages: int = 300
+    crawl_max_pages_limit: int = 2000
+    crawl_delay_seconds: float = 0.25
+
     def require_database_url(self) -> str:
         if not self.database_url:
             raise RuntimeError("DATABASE_URL is not set. Copy .env.example to .env and fill it in.")

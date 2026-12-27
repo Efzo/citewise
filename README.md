@@ -132,9 +132,43 @@ Each framework is an entry in `src/citewise/frameworks.py`: its docs repository 
 | Django | `django/django` `stable/6.1.x` `docs/` | reStructuredText (release notes and internals skipped) | about 4,500 |
 | Flask | `pallets/flask` `stable` `docs/` | reStructuredText | about 400 |
 
-The readers in `ingest/sources.py` turn each repository into pages, and `ingest/markup.py` converts reStructuredText, AsciiDoc and MDX into the markdown the chunker expects. Adding a framework is a registry entry plus, if its docs use a layout no reader handles yet, a reader.
+The readers in `ingest/sources.py` turn each repository into pages, and `ingest/markup.py` converts reStructuredText, AsciiDoc and MDX into the markdown the chunker expects. Adding a built-in framework is a registry entry plus, if its docs use a layout no reader handles yet, a reader. Any other framework can be added from a link, with no code change (next section).
 
 Loading every framework adds roughly 16,000 chunks and about 3.5 million embedding tokens (a few cents with `text-embedding-3-small`), and takes roughly 300 MB of Postgres storage including the vector index.
+
+## Adding docs from a link
+
+The docs library at `/admin` takes a link to a framework's documentation and a name, indexes the site in the background, and adds the framework to the picker when it's done. Pasting a link to docs Citewise already has, or pressing **Refresh** beside a framework, re-reads them and embeds only the pages that changed. The same works from the command line with `citewise add-docs URL --name NAME` and `citewise refresh-docs KEY`.
+
+How a job runs:
+
+1. **The request** (`POST /v1/admin/index`, behind `REVIEW_API_TOKEN`) saves the settings in `docs_sources` and queues a row in `index_jobs` (`db/migrations/0004_docs_from_links.sql`). A link inside a framework Citewise has, or a name it knows, refreshes that framework instead of adding a copy. A link inside a built-in framework's docs (say `https://nextjs.org/docs/app`) refreshes it from its docs repository, which is more faithful than crawling the site.
+2. **The background run.** A crawl takes minutes, longer than a Vercel request may run, so the API starts the repository's **Index docs** GitHub Actions workflow (`.github/workflows/index-docs.yml`) through the GitHub API and returns at once. The workflow runs `citewise run-job <id>`, which writes its progress to the job row; the page polls it every few seconds. Runs queue one at a time, since they share the database. For local development, `INDEX_RUNNER=inline` runs jobs in a thread of the server instead.
+3. **Crawling** (`ingest/web.py`). robots.txt first: disallowed pages are skipped and its `Crawl-delay` is honoured (capped at 10 seconds; 0.25 seconds between requests otherwise). Then the sitemap (from robots.txt, or `/sitemap.xml` and its usual variants, including sitemap indexes and gzipped sitemaps), which most docs generators publish. Without one, the crawl follows links from the start page, breadth first.
+4. **Converting** (`ingest/html.py`). The page's `<article>` or `<main>` is kept; navigation, sidebars, tables of contents, "edit this page" links, copy buttons and heading permalinks are dropped. Headings keep their ids, so citations link to the section. Code blocks keep their language and line breaks. This works across Docusaurus, MkDocs, Sphinx, VitePress, Starlight and similar generators without a reader per site.
+5. **Indexing and embedding** reuse the existing pipeline: an unchanged page (same content hash) keeps its chunks and embeddings, so a refresh only pays for what changed. Pages that are gone are removed, unless the crawl found less than half of what's stored, which looks more like a failing site than a shrinking one. A new framework is marked ready, and appears in the picker, only once its first index finishes; a first index that fails removes what it stored.
+
+Limits that keep a crawl on target and affordable:
+
+- **Same site only**, and only paths under the docs folder: `/docs/` for `https://example.com/docs/intro` by default, editable as "Only pages under".
+- **300 pages by default** (`CRAWL_MAX_PAGES`; at most `CRAWL_MAX_PAGES_LIMIT`, 2,000), shallow pages first. HTML only, at most 3 MB a page; pages marked `noindex` and near-empty pages are skipped.
+- **Storage.** Neon's free plan allows 0.5 GB, and the seven built-in frameworks take about 300 MB. The page shows how much is used. A job won't start, and stops before going further, once the database reaches 90% of `STORAGE_LIMIT_MB` (512 by default; raise it after upgrading the plan). A 300-page site is typically 2,000 to 2,500 chunks, about 40 to 50 MB with the vector index.
+- **Cost.** Embedding a 300-page site is about half a million tokens, around a cent with `text-embedding-3-small`. A refresh of unchanged docs costs nothing but the crawl.
+- **Who can start one.** Only someone with the admin token: otherwise anyone could make Citewise crawl and spend embedding credit. The page itself is not linked from the question page and asks for the token, which it keeps in the tab's session storage only.
+
+Setup for the deployed app:
+
+| Where | Setting | What for |
+| --- | --- | --- |
+| GitHub repository secrets (Settings → Secrets and variables → Actions) | `DATABASE_URL` | the Neon connection string, so the workflow can write pages and progress |
+| GitHub repository secrets | `OPENAI_API_KEY` | embeddings for the new pages |
+| Vercel environment variables | `GITHUB_DISPATCH_TOKEN` | a fine-grained GitHub token for this repository only, with **Actions: Read and write**; used only to start the workflow |
+| Vercel (already set) | `REVIEW_API_TOKEN` | the admin token the docs library asks for |
+| Once, from your machine | `uv run citewise migrate` | creates the two new tables in Neon (the workflow also runs it, but the page needs them first) |
+
+Optional: `INDEX_GITHUB_REPO` (default `Efzo/citewise`), `INDEX_WORKFLOW_REF` (default `main`), `STORAGE_LIMIT_MB`, `CRAWL_MAX_PAGES`.
+
+Frameworks added from a link use the framework's name in the prompts where a built-in framework names its language, unless "Code examples in" is filled in, and "What it covers" (optional) becomes the line the classifier uses to decide what's in scope.
 
 ## The question page
 
@@ -198,7 +232,11 @@ The agent needs a key for the provider in `ANSWER_MODEL` and `FAST_MODEL` (Anthr
 | --- | --- |
 | `citewise migrate` | Applies pending SQL migrations in order, once each. |
 | `citewise frameworks` | Lists the frameworks Citewise knows and the docs branch each one reads. |
-| `citewise ingest-docs [--framework KEY\|all] [--path DIR] [--ref REF]` | Loads a framework's docs (FastAPI by default) from a local checkout or a fresh sparse clone; removes pages deleted upstream. |
+| `citewise ingest-docs [--framework KEY\|all] [--path DIR] [--ref REF]` | Loads a built-in framework's docs (FastAPI by default) from a local checkout or a fresh sparse clone; removes pages deleted upstream. Doesn't embed; run `embed` after. |
+| `citewise add-docs URL --name NAME [--prefix PATH] [--max-pages N] [--language L]` | Crawls a docs site, indexes and embeds it, and adds it to the picker (or refreshes it if Citewise has it). Runs here, not in GitHub Actions. |
+| `citewise refresh-docs KEY` | Re-reads a framework's docs (its repository, or its site if added from a link) and embeds only what changed. |
+| `citewise jobs` | Lists recent index jobs and how they ended. |
+| `citewise run-job ID` | Runs a queued index job (what the Index docs workflow calls). |
 | `citewise ingest-issues [--max-issues N] [--since DATE]` | Loads closed issues, newest activity first. |
 | `citewise embed [--batch-size N]` | Embeds chunks that have no embedding, or one from another model. |
 | `citewise search QUERY [--framework KEY] [--source docs\|issue]` | Prints fused results with their vector and keyword ranks. |
@@ -232,7 +270,7 @@ src/citewise/
   models/router.py       Claude and OpenAI behind one interface
   api/app.py             FastAPI service
   api/ratelimit.py       per-IP limit on POST /v1/ask
-  web/                   the question page: index.html and static/ (no build step)
+  web/                   the question page and the docs library (admin.html); static/ (no build step)
   db/                    connections, pool, migration runner, SQL migrations
   ingest/
     chunking.py          heading-aware markdown chunker
@@ -242,9 +280,13 @@ src/citewise/
     issues.py            GitHub closed-issue client
     store.py             idempotent document and chunk writes
     pipeline.py          ingest and embed jobs
+    web.py               polite docs-site crawler: robots.txt, sitemaps, link following
+    html.py              published docs pages (HTML) to markdown
+  docsources.py          frameworks added from a link, index jobs, storage use
+  indexjobs.py           start and run the background index jobs
   retrieval/hybrid.py    vector + keyword search with rank fusion
   embeddings.py          OpenAI and offline hash embedders
-  frameworks.py          the frameworks Citewise answers about, and their docs sources
+  frameworks.py          the built-in frameworks and the registry that adds the linked ones
   cli.py                 `citewise` command
 tests/                   unit tests, plus database tests marked `db`
 ```

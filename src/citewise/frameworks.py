@@ -1,13 +1,25 @@
 """The frameworks Citewise can answer about, and where each one's documentation lives.
 
-Adding a framework means adding an entry here and, if its docs use a layout no
-existing reader handles, a reader in ``citewise/ingest/sources.py``. Everything
-downstream (ingestion, retrieval, the agent's prompts, the API and the page's
-picker) works from this registry.
+There are two kinds:
+
+* Built-in frameworks, listed in this file. Their docs are read from the git
+  repository that holds the docs source, with a reader in
+  ``citewise/ingest/sources.py`` for each layout.
+* Frameworks added from a link on the admin page (or ``citewise add-docs``).
+  Their docs are crawled from the published site (``citewise/ingest/web.py``)
+  and their settings live in the ``docs_sources`` table, so adding one needs no
+  code change or deploy. ``citewise.docsources`` loads them into the registry.
+
+Everything downstream (ingestion, retrieval, the agent's prompts, the API and
+the page's picker) works from ``FRAMEWORKS``, which holds both kinds.
 """
 
 import re
+import threading
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 
 @dataclass(frozen=True)
@@ -20,6 +32,32 @@ class DocsSource:
     paths: tuple[str, ...]  # sparse-checkout paths the reader needs
     base_url: str  # where the published docs live
 
+    @property
+    def describe(self) -> str:
+        return f"{self.repo}@{self.ref}"
+
+
+@dataclass(frozen=True)
+class WebDocsSource:
+    """A published documentation site, crawled page by page."""
+
+    start_url: str  # the link pasted on the admin page
+    path_prefix: str  # only pages whose path starts with this are indexed
+    max_pages: int
+
+    @property
+    def origin(self) -> str:
+        parts = urlsplit(self.start_url)
+        return f"{parts.scheme}://{parts.netloc}"
+
+    @property
+    def base_url(self) -> str:
+        return f"{self.origin}{self.path_prefix}"
+
+    @property
+    def describe(self) -> str:
+        return self.base_url
+
 
 @dataclass(frozen=True)
 class Framework:
@@ -28,7 +66,7 @@ class Framework:
     language: str
     # One line the classifier uses to decide what's in scope.
     scope: str
-    docs: DocsSource
+    docs: DocsSource | WebDocsSource
     examples: tuple[str, ...] = field(default=())
     # Closed GitHub issues are loaded too when this is set (`citewise ingest-issues`).
     issues_repo: str | None = None
@@ -42,8 +80,12 @@ class Framework:
     def sources_label(self) -> str:
         return "official docs and closed GitHub issues" if self.issues_repo else "official docs"
 
+    @property
+    def added_from_link(self) -> bool:
+        return isinstance(self.docs, WebDocsSource)
 
-FRAMEWORKS: dict[str, Framework] = {
+
+BUILT_IN: dict[str, Framework] = {
     framework.key: framework
     for framework in (
         Framework(
@@ -197,6 +239,77 @@ FRAMEWORKS: dict[str, Framework] = {
 DEFAULT_FRAMEWORK = "fastapi"
 
 
+class FrameworkRegistry(Mapping[str, Framework]):
+    """The built-in frameworks plus the ones added from a link.
+
+    Added frameworks are swapped in as a whole new dict, never edited in place,
+    so a request iterating the registry while another refreshes it never sees a
+    half-updated one.
+    """
+
+    def __init__(self, built_in: dict[str, Framework]) -> None:
+        self._built_in = dict(built_in)
+        self._all = dict(built_in)
+        self._loader: Callable[[], Iterable[Framework]] | None = None
+        self._loaded_at = 0.0
+        self._lock = threading.Lock()
+
+    def __getitem__(self, key: str) -> Framework:
+        return self._all[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(list(self._all))
+
+    def __len__(self) -> int:
+        return len(self._all)
+
+    def values(self) -> list[Framework]:  # type: ignore[override]
+        return list(self._all.values())
+
+    def items(self) -> list[tuple[str, Framework]]:  # type: ignore[override]
+        return list(self._all.items())
+
+    def set_added(self, frameworks: Iterable[Framework]) -> None:
+        merged = dict(self._built_in)
+        for framework in frameworks:
+            if framework.key not in self._built_in:
+                merged[framework.key] = framework
+        self._all = merged
+
+    def set_loader(self, loader: Callable[[], Iterable[Framework]] | None) -> None:
+        """Where added frameworks come from (the database); None turns loading off."""
+        self._loader = loader
+        self._loaded_at = 0.0
+        if loader is None:
+            self._all = dict(self._built_in)
+
+    def refresh(self, max_age_seconds: float = 0.0) -> bool:
+        """Reload added frameworks if the last load is older than ``max_age_seconds``.
+
+        Returns False when there is no loader or loading failed; the registry then
+        keeps what it had, so a database blip never hides the built-in frameworks.
+        """
+        loader = self._loader
+        if loader is None:
+            return False
+        if max_age_seconds and time.monotonic() - self._loaded_at < max_age_seconds:
+            return True
+        with self._lock:
+            if max_age_seconds and time.monotonic() - self._loaded_at < max_age_seconds:
+                return True
+            try:
+                frameworks = list(loader())
+            except Exception:  # the loader logs its own errors
+                self._loaded_at = time.monotonic()  # don't retry on every request
+                return False
+            self.set_added(frameworks)
+            self._loaded_at = time.monotonic()
+        return True
+
+
+FRAMEWORKS = FrameworkRegistry(BUILT_IN)
+
+
 def mentioned_framework(text: str, exclude: str | None = None) -> str | None:
     """The key of the first known framework a question names, if any (other than ``exclude``)."""
     lowered = text.lower()
@@ -224,8 +337,18 @@ def expand_query(query: str, framework: Framework) -> str:
 
 
 def get_framework(key: str) -> Framework:
-    try:
-        return FRAMEWORKS[key]
-    except KeyError:
+    """Look a framework up by key. A key that isn't known yet triggers one reload
+    (at most every few seconds), so a framework added a moment ago is found."""
+    framework = FRAMEWORKS.get(key)
+    if framework is None and FRAMEWORKS.refresh(max_age_seconds=5):
+        framework = FRAMEWORKS.get(key)
+    if framework is None:
         known = ", ".join(FRAMEWORKS)
-        raise ValueError(f"unknown framework {key!r}; choose one of: {known}") from None
+        raise ValueError(f"unknown framework {key!r}; choose one of: {known}")
+    return framework
+
+
+def framework_key(name: str) -> str:
+    """The key a framework added by name gets: "Astro Starlight" -> "astro-starlight"."""
+    key = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return key[:40].strip("-")
