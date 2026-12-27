@@ -212,12 +212,45 @@ def dispatch(job_id: int, settings: Settings) -> None:
         raise DispatchError(f"couldn't reach GitHub to start the job ({error})") from error
     if response.status_code not in (200, 201, 204):
         try:
-            detail = response.json().get("message", "")
+            detail = str(response.json().get("message", ""))
         except ValueError:
             detail = ""
-        raise DispatchError(
-            f"GitHub refused to start the workflow ({response.status_code} {detail})".strip()
+        raise DispatchError(_dispatch_advice(response.status_code, detail, settings))
+
+
+def _dispatch_advice(status: int, detail: str, settings: Settings) -> str:
+    """Say what to fix when GitHub won't start the workflow."""
+    repo, workflow, ref = (
+        settings.index_github_repo,
+        settings.index_workflow,
+        settings.index_workflow_ref,
+    )
+    said = f" (GitHub said: {status} {detail})".rstrip() if detail else f" ({status})"
+    if status == 401:
+        hint = (
+            "GITHUB_DISPATCH_TOKEN was refused: it's mistyped, expired or revoked. Make a new "
+            "one and update it in Vercel"
         )
+    elif status == 403:
+        hint = (
+            f"GITHUB_DISPATCH_TOKEN can't start workflows in {repo}. Edit the token on GitHub so "
+            f"its repository access includes {repo} and its Actions permission is 'Read and "
+            "write', then redeploy on Vercel if you changed the value"
+        )
+    elif status == 404:
+        hint = (
+            f"GitHub can't find the workflow {workflow} in {repo}. Check that the token can see "
+            f"{repo}, that INDEX_GITHUB_REPO is right, and that .github/workflows/{workflow} is on "
+            f"the {ref} branch"
+        )
+    elif status == 422:
+        hint = (
+            f"GitHub won't start {workflow} on {ref}: the branch must exist and the workflow on it "
+            "must have a workflow_dispatch trigger with a job_id input"
+        )
+    else:
+        hint = "GitHub refused to start the indexing workflow"
+    return hint + said
 
 
 # Running a job ------------------------------------------------------------------------------

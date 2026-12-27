@@ -16,7 +16,10 @@
     <header class="masthead">
       <div class="page masthead-inner">
         <a class="wordmark" href="/">Citewise</a>
-        <span class="masthead-note">Docs library <button type="button" id="lock" class="link-button" hidden>Lock</button></span>
+        <span class="masthead-note"
+          ><span id="who">Docs library</span>
+          <button type="button" id="lock" class="link-button" hidden>Sign out</button></span
+        >
       </div>
     </header>
 
@@ -30,60 +33,123 @@
         </p>
       </section>
 
-      <form id="unlock" class="panel unlock" autocomplete="off">
-        <label class="field">
-          <span class="field-label">Admin token</span>
-          <input id="token" type="password" required autocomplete="current-password" />
-        </label>
-        <button type="submit" class="primary">Open the library</button>
-        <p class="hint" id="unlock-error" role="alert"></p>
-      </form>
+      <section id="unlock" class="panel unlock" aria-labelledby="unlock-title">
+        <h2 id="unlock-title" class="visually-hidden">Sign in</h2>
+        <p class="sign-in-error" id="unlock-error" role="alert"></p>
+        <div id="github-way" class="github-way" hidden>
+          <a id="github-sign-in" class="primary github-button" href="/admin/login">
+            <svg aria-hidden="true" viewBox="0 0 16 16" width="18" height="18">
+              <path
+                fill="currentColor"
+                d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"
+              />
+            </svg>
+            Sign in with GitHub
+          </a>
+          <p class="hint">Only the GitHub accounts set up for this site can open the library.</p>
+        </div>
+        <details id="token-way" class="token-way">
+          <summary>Use the admin token instead</summary>
+          <form id="token-form" class="token-form" autocomplete="off">
+            <label class="field">
+              <span class="field-label">Admin token</span>
+              <input id="token" type="password" required autocomplete="current-password" />
+            </label>
+            <button type="submit" class="primary">Open the library</button>
+          </form>
+        </details>
+      </section>
 
       <div id="library" hidden>
         <form id="add" class="panel add" autocomplete="off" novalidate>
+          <p class="form-note">Fields marked <span class="req">required</span> must be filled in. Grey text in a box is only an example.</p>
           <div class="add-row">
             <label class="field grow">
-              <span class="field-label">Docs link</span>
+              <span class="field-label">Docs link <span class="req">required</span></span>
               <input
                 id="url"
                 type="url"
                 inputmode="url"
                 required
-                placeholder="https://docs.astro.build/en/getting-started/"
+                aria-describedby="url-help"
+                placeholder="e.g. https://docs.example.com/"
               />
+              <span class="field-help" id="url-help"
+                >Paste a page of the docs, ideally their home page. Citewise fills in the rest.</span
+              >
             </label>
             <label class="field name-field">
-              <span class="field-label">Name</span>
-              <input id="name" type="text" maxlength="60" placeholder="Astro" />
+              <span class="field-label">Name <span class="req">required</span></span>
+              <input
+                id="name"
+                type="text"
+                maxlength="60"
+                required
+                aria-describedby="name-help"
+                placeholder="e.g. Pydantic"
+              />
+              <span class="field-help" id="name-help">How it shows in the picker.</span>
             </label>
           </div>
-          <details class="more">
-            <summary>More options</summary>
+          <p class="suggest-status" id="suggest-status" aria-live="polite"></p>
+          <div class="existing-note" id="existing-note" hidden></div>
+          <details class="more" id="more">
+            <summary>More options <span class="optional">(all optional)</span></summary>
             <div class="more-grid">
               <label class="field">
-                <span class="field-label">Only pages under</span>
-                <input id="prefix" type="text" maxlength="200" placeholder="/en/" />
+                <span class="field-label">Only pages under <span class="optional">optional</span></span>
+                <input
+                  id="prefix"
+                  type="text"
+                  maxlength="200"
+                  aria-describedby="prefix-help"
+                  placeholder="e.g. /docs/"
+                />
+                <span class="field-help" id="prefix-help">Leave empty to use the link's first folder.</span>
               </label>
               <label class="field">
-                <span class="field-label">Most pages</span>
-                <input id="max-pages" type="number" min="1" step="1" placeholder="300" />
+                <span class="field-label">Most pages <span class="optional">optional</span></span>
+                <input
+                  id="max-pages"
+                  type="number"
+                  min="1"
+                  step="1"
+                  aria-describedby="max-pages-help"
+                  placeholder="e.g. 300"
+                />
+                <span class="field-help" id="max-pages-help">Leave empty for 300.</span>
               </label>
               <label class="field">
-                <span class="field-label">Code examples in</span>
-                <input id="language" type="text" maxlength="40" placeholder="TypeScript" />
+                <span class="field-label">Code examples in <span class="optional">optional</span></span>
+                <input
+                  id="language"
+                  type="text"
+                  maxlength="40"
+                  aria-describedby="language-help"
+                  placeholder="e.g. Python"
+                />
+                <span class="field-help" id="language-help">The language its code samples use.</span>
               </label>
               <label class="field span-2">
-                <span class="field-label">What it covers, in one line (helps route questions)</span>
+                <span class="field-label">What it covers <span class="optional">optional</span></span>
                 <input
                   id="description"
                   type="text"
                   maxlength="300"
-                  placeholder="the Astro web framework: components, routing, content collections and deployment"
+                  aria-describedby="description-help"
+                  placeholder="e.g. the framework's API, guides and configuration"
                 />
+                <span class="field-help" id="description-help">One line. It helps Citewise tell which questions belong to these docs.</span>
               </label>
               <label class="field span-2">
-                <span class="field-label">Example questions for the page, one per line (up to 3)</span>
-                <textarea id="examples" rows="3"></textarea>
+                <span class="field-label">Example questions <span class="optional">optional</span></span>
+                <textarea
+                  id="examples"
+                  rows="3"
+                  aria-describedby="examples-help"
+                  placeholder="e.g. How do I read a file?"
+                ></textarea>
+                <span class="field-help" id="examples-help">Up to 3, one per line. They show on the question page as suggestions.</span>
               </label>
             </div>
           </details>

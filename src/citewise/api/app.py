@@ -34,6 +34,8 @@ from citewise.agent import (
     RunResult,
 )
 from citewise.agent.runtime import build_agent_service
+from citewise.api.adminauth import AdminDep
+from citewise.api.adminauth import router as admin_auth_router
 from citewise.api.ratelimit import RateLimiter, client_key
 from citewise.config import Settings, get_settings
 from citewise.db import connect, open_pool
@@ -45,6 +47,7 @@ from citewise.docsources import (
     update_job,
 )
 from citewise.docsources import get_job as get_index_job
+from citewise.docsuggest import SuggestError, suggest
 from citewise.embeddings import get_embedder
 from citewise.frameworks import DEFAULT_FRAMEWORK, FRAMEWORKS, get_framework
 from citewise.indexjobs import DispatchError, IndexRequest, StorageFull, dispatch, request_index
@@ -109,6 +112,7 @@ _PAGE_HEADERS = {
 mimetypes.add_type("font/woff2", ".woff2")
 
 app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
+app.include_router(admin_auth_router)
 
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -612,7 +616,7 @@ def _not_migrated() -> HTTPException:
     "/v1/admin/overview",
     response_model=AdminOverview,
     tags=["admin"],
-    dependencies=[ReviewerDep, RegistryDep],
+    dependencies=[AdminDep, RegistryDep],
 )
 def admin_overview(settings: SettingsDep) -> AdminOverview:
     """Every framework with its indexed passages, storage use and the recent index jobs."""
@@ -673,7 +677,7 @@ def admin_overview(settings: SettingsDep) -> AdminOverview:
     response_model=IndexStarted,
     status_code=202,
     tags=["admin"],
-    dependencies=[ReviewerDep, RegistryDep],
+    dependencies=[AdminDep, RegistryDep],
 )
 def start_index(body: IndexBody, settings: SettingsDep) -> IndexStarted:
     """Index a framework's docs from a link, or refresh one Citewise already has.
@@ -720,7 +724,7 @@ def start_index(body: IndexBody, settings: SettingsDep) -> IndexStarted:
     "/v1/admin/jobs/{job_id}",
     response_model=IndexJob,
     tags=["admin"],
-    dependencies=[ReviewerDep],
+    dependencies=[AdminDep],
 )
 def get_job_status(job_id: int, settings: SettingsDep) -> IndexJob:
     """One index job's progress."""
@@ -732,3 +736,46 @@ def get_job_status(job_id: int, settings: SettingsDep) -> IndexJob:
     if job is None:
         raise HTTPException(status_code=404, detail="no such job")
     return IndexJob.from_row(job)
+
+
+class SuggestBody(BaseModel):
+    url: str = Field(min_length=3, max_length=500)
+
+
+class SuggestedExisting(BaseModel):
+    key: str
+    name: str
+    origin: Literal["built-in", "link"]
+
+
+class SuggestionOut(BaseModel):
+    url: str
+    existing: SuggestedExisting | None
+    name: str
+    path_prefix: str
+    language: str
+    description: str
+    examples: list[str]
+    used_model: bool
+    note: str
+
+
+@app.post(
+    "/v1/admin/suggest",
+    response_model=SuggestionOut,
+    tags=["admin"],
+    dependencies=[AdminDep, RegistryDep],
+)
+def suggest_docs(body: SuggestBody, settings: SettingsDep) -> SuggestionOut:
+    """Suggest the form's fields for a docs link, or name the framework it belongs to."""
+    try:
+        if settings.database_url:
+            with connect(settings.database_url) as conn:
+                result = suggest(body.url, settings, conn)
+        else:
+            result = suggest(body.url, settings)
+    except psycopg.errors.UndefinedTable as error:
+        raise _not_migrated() from error
+    except (SuggestError, ValueError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return SuggestionOut(**result.as_dict())

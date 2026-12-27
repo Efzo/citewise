@@ -62,27 +62,90 @@
   outline: none;
   border-color: var(--ink-2);
 }
+/* Example text in an empty box: italic and faint, so it never reads as a value. */
 .field input::placeholder,
 .field textarea::placeholder {
   color: var(--muted);
+  font-style: italic;
+  opacity: 0.75;
+}
+.field-help {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.req,
+.optional {
+  margin-left: 4px;
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+}
+.req {
+  color: var(--accent);
+}
+.optional {
+  color: var(--muted);
+}
+.form-note {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.field.invalid input {
+  border-color: var(--bad);
 }
 
 .unlock {
   display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sign-in-error {
+  margin: 0;
+  color: var(--bad);
+  font-size: 14px;
+}
+.sign-in-error:empty {
+  display: none;
+}
+.github-way {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+.github-way .hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+a.github-button {
+  text-decoration: none;
+}
+a.github-button:hover {
+  color: var(--on-ink);
+}
+.token-way summary {
+  width: fit-content;
+  color: var(--ink-2);
+  font-size: 14px;
+  cursor: pointer;
+}
+.token-way.only summary {
+  display: none;
+}
+.token-form {
+  display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 12px;
+  margin-top: 12px;
 }
-.unlock .field {
-  flex: 1 1 260px;
+.token-way.only .token-form {
+  margin-top: 0;
 }
-.unlock .hint {
-  flex-basis: 100%;
-  margin: 0;
-  color: var(--bad);
-}
-.unlock .hint:empty {
-  display: none;
+.token-form .field {
+  flex: 1 1 240px;
 }
 
 .add-row {
@@ -347,6 +410,15 @@
 }
 
 @media (max-width: 700px) {
+  a.github-button {
+    width: 100%;
+    justify-content: center;
+    padding: 12px 16px;
+  }
+  .token-form button.primary {
+    width: 100%;
+    justify-content: center;
+  }
   .more-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -363,4 +435,37 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
+}
+
+/* Suggestions from the pasted link ------------------------------------------------- */
+
+.suggest-status {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.suggest-status:empty {
+  display: none;
+}
+.suggest-status.bad {
+  color: var(--bad);
+}
+.field input.suggested,
+.field textarea.suggested {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.existing-note {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 14px;
+}
+.existing-note strong {
+  font-weight: 600;
+}
+.existing-note .link-button {
+  margin-left: 6px;
 }

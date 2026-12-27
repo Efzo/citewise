@@ -154,7 +154,20 @@ Limits that keep a crawl on target and affordable:
 - **300 pages by default** (`CRAWL_MAX_PAGES`; at most `CRAWL_MAX_PAGES_LIMIT`, 2,000), shallow pages first. HTML only, at most 3 MB a page; pages marked `noindex` and near-empty pages are skipped.
 - **Storage.** Neon's free plan allows 0.5 GB, and the seven built-in frameworks take about 300 MB. The page shows how much is used. A job won't start, and stops before going further, once the database reaches 90% of `STORAGE_LIMIT_MB` (512 by default; raise it after upgrading the plan). A 300-page site is typically 2,000 to 2,500 chunks, about 40 to 50 MB with the vector index.
 - **Cost.** Embedding a 300-page site is about half a million tokens, around a cent with `text-embedding-3-small`. A refresh of unchanged docs costs nothing but the crawl.
-- **Who can start one.** Only someone with the admin token: otherwise anyone could make Citewise crawl and spend embedding credit. The page itself is not linked from the question page and asks for the token, which it keeps in the tab's session storage only.
+- **Who can start one.** Only you: otherwise anyone could make Citewise crawl and spend embedding credit. The page signs you in with GitHub, and only the accounts in `ADMIN_GITHUB_LOGINS` get in (see "Signing in" below). The admin token still works for scripts and as a fallback. The page isn't linked from the question page.
+
+Pasting a link fills in the form: Citewise reads that one page and suggests a name, the part of the site to index, the code language, a one-line description and three example questions (`POST /v1/admin/suggest`; the fast model writes the description and questions when its key is set, otherwise they come from the page title and code blocks). The suggestions are highlighted and editable. A link inside docs Citewise already has turns the button into **Refresh <name>**.
+
+### Signing in
+
+The docs library uses GitHub's OAuth sign-in (`api/adminauth.py`). The browser goes to GitHub with a random `state` kept in a short-lived cookie, comes back to `/admin/callback`, and a callback whose `state` doesn't match is refused. Citewise asks for no scopes, reads the login once and revokes the token. If the login is in `ADMIN_GITHUB_LOGINS`, the browser gets a session cookie holding the login and an expiry, signed with `ADMIN_SESSION_SECRET` (HMAC-SHA256), HttpOnly, Secure and SameSite=Lax, for `ADMIN_SESSION_DAYS` (7). Admin POSTs that rely on the cookie must carry this site's own Origin.
+
+To set it up:
+
+1. On GitHub: Settings → Developer settings → OAuth Apps → New OAuth App. Homepage URL `https://citewise-mu.vercel.app`, Authorization callback URL `https://citewise-mu.vercel.app/admin/callback`. Register it, then generate a client secret.
+2. In Vercel, add `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `ADMIN_SESSION_SECRET` (a long random string: `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`) and `ADMIN_GITHUB_LOGINS` (your GitHub login; several are comma-separated), then redeploy.
+
+Vercel preview deployments have other addresses, so sign-in works on the production address only; previews can still use the admin token.
 
 Setup for the deployed app:
 
@@ -270,6 +283,7 @@ src/citewise/
   models/router.py       Claude and OpenAI behind one interface
   api/app.py             FastAPI service
   api/ratelimit.py       per-IP limit on POST /v1/ask
+  api/adminauth.py       Sign in with GitHub for the docs library
   web/                   the question page and the docs library (admin.html); static/ (no build step)
   db/                    connections, pool, migration runner, SQL migrations
   ingest/
@@ -284,6 +298,7 @@ src/citewise/
     html.py              published docs pages (HTML) to markdown
   docsources.py          frameworks added from a link, index jobs, storage use
   indexjobs.py           start and run the background index jobs
+  docsuggest.py          fill in the docs library form from a pasted link
   retrieval/hybrid.py    vector + keyword search with rank fusion
   embeddings.py          OpenAI and offline hash embedders
   frameworks.py          the built-in frameworks and the registry that adds the linked ones

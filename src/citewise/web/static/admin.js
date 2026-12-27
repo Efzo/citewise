@@ -1,10 +1,14 @@
 // The docs library (/admin): add a framework's docs from a link, or refresh one.
 //
-// Talks only to this origin, with the admin token as a bearer token:
+// Talks only to this origin. Signing in with GitHub (/admin/login) leaves an HttpOnly
+// session cookie that the browser sends with each call; this script never sees it.
+// The admin token still works instead, sent as a bearer token and kept in
+// sessionStorage, so it's gone when the tab closes.
+//   GET  /v1/admin/session      signed in? is GitHub sign-in set up?
 //   GET  /v1/admin/overview     frameworks, storage and recent jobs
 //   POST /v1/admin/index        start a job (a link, or {framework} to refresh)
 //   GET  /v1/admin/jobs/{id}    one job's progress, polled while it runs
-// The token is kept in sessionStorage, so it's gone when the tab closes.
+//   POST /admin/logout          sign out
 
 "use strict";
 
@@ -12,7 +16,8 @@ const TOKEN_KEY = "citewise.adminToken";
 const POLL_MS = 3000;
 
 const $ = (selector) => document.querySelector(selector);
-const unlockForm = $("#unlock");
+const unlockPanel = $("#unlock");
+const tokenForm = $("#token-form");
 const library = $("#library");
 const addForm = $("#add");
 const addButton = $("#add-button");
@@ -23,6 +28,15 @@ const lockButton = $("#lock");
 let overview = null;
 let pollTimer = null;
 let watchedJob = null;
+let signedInAs = null; // the GitHub login, when signed in with GitHub
+
+const SIGN_IN_ERRORS = {
+  not_allowed: "That GitHub account isn't allowed to open the library.",
+  expired: "The sign-in took too long or was started elsewhere. Try again.",
+  cancelled: "Sign-in was cancelled.",
+  github: "GitHub didn't complete the sign-in. Try again.",
+  not_configured: "GitHub sign-in isn't set up on this site yet. Use the admin token.",
+};
 
 function token() {
   return sessionStorage.getItem(TOKEN_KEY) || "";
@@ -43,6 +57,14 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// Server messages come in lower case without a full stop; show them as sentences.
+function sentence(text) {
+  const trimmed = String(text || "").trim();
+  if (!trimmed) return "";
+  const capital = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  return /[.!?)]$/.test(capital) ? capital : `${capital}.`;
+}
+
 class ApiError extends Error {
   constructor(status, message) {
     super(message);
@@ -53,8 +75,9 @@ class ApiError extends Error {
 async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,
+    credentials: "same-origin",
     headers: {
-      Authorization: `Bearer ${token()}`,
+      ...(token() ? { Authorization: `Bearer ${token()}` } : {}),
       ...(options.body ? { "Content-Type": "application/json" } : {}),
     },
   });
@@ -72,15 +95,23 @@ async function api(path, options = {}) {
   return data;
 }
 
-// Unlock -----------------------------------------------------------------------------
+// Signing in ---------------------------------------------------------------------------
 
 function showLibrary(show) {
   library.hidden = !show;
-  unlockForm.hidden = show;
+  unlockPanel.hidden = show;
   lockButton.hidden = !show;
+  $("#who").textContent = show && signedInAs ? `Signed in as ${signedInAs}` : "Docs library";
 }
 
-unlockForm.addEventListener("submit", async (event) => {
+function showSignIn(message) {
+  clearTimeout(pollTimer);
+  signedInAs = null;
+  showLibrary(false);
+  $("#unlock-error").textContent = message || "";
+}
+
+tokenForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const value = $("#token").value.trim();
   if (!value) return;
@@ -97,11 +128,22 @@ unlockForm.addEventListener("submit", async (event) => {
   }
 });
 
-lockButton.addEventListener("click", () => {
+lockButton.addEventListener("click", async () => {
   sessionStorage.removeItem(TOKEN_KEY);
-  clearTimeout(pollTimer);
-  showLibrary(false);
+  if (signedInAs) {
+    try {
+      await fetch("/admin/logout", { method: "POST", credentials: "same-origin" });
+    } catch {
+      // The cookie expires by itself; the page still locks.
+    }
+  }
+  showSignIn();
 });
+
+function signInExpired() {
+  sessionStorage.removeItem(TOKEN_KEY);
+  showSignIn("Your sign-in has ended. Sign in again.");
+}
 
 // Overview ---------------------------------------------------------------------------
 
@@ -171,8 +213,9 @@ function renderOverview() {
   note.hidden = notes.length === 0;
   note.textContent = notes.join(" ");
 
-  $("#max-pages").placeholder = String(overview.max_pages_default);
+  $("#max-pages").placeholder = `e.g. ${overview.max_pages_default}`;
   $("#max-pages").max = String(overview.max_pages_limit);
+  updateHints();
 
   const names = Object.fromEntries(frameworks.map((f) => [f.key, f.name]));
   const list = $("#jobs");
@@ -341,11 +384,22 @@ async function poll() {
     }
   } catch (error) {
     if (error.status === 401) {
-      showLibrary(false);
+      signInExpired();
       return;
     }
     pollTimer = setTimeout(poll, POLL_MS * 2);
   }
+}
+
+function resetForm() {
+  for (const id of SUGGESTED_FIELDS) {
+    delete $(`#${id}`).dataset.edited;
+    $(`#${id}`).classList.remove("suggested");
+  }
+  suggestFor = "";
+  $("#suggest-status").textContent = "";
+  setExisting(null);
+  updateHints();
 }
 
 // Starting jobs ----------------------------------------------------------------------
@@ -357,26 +411,152 @@ function defaultPrefix(url) {
     if (segments.length <= 1 && !path.endsWith("/")) return "/";
     return segments.length ? `/${segments[0]}/` : "/";
   } catch {
-    return "/en/";
+    return null;
   }
 }
 
-function guessName(url) {
+function withScheme(url) {
+  return /^https?:\/\//i.test(url) ? url : `https://${url}`;
+}
+
+// The helper text follows what's typed, so every hint is about these docs.
+function updateHints() {
+  const url = $("#url").value.trim();
+  const name = $("#name").value.trim();
+  const prefix = url ? defaultPrefix(withScheme(url)) : null;
+  $("#prefix-help").textContent = prefix
+    ? `Leave empty to index everything under ${prefix} on that site.`
+    : "Leave empty to use the link's first folder.";
+  $("#description").placeholder = name
+    ? `e.g. ${name}: its API, guides and configuration`
+    : "e.g. the framework's API, guides and configuration";
+  $("#examples").placeholder = name ? `e.g. How do I get started with ${name}?` : "e.g. How do I read a file?";
+  $("#max-pages-help").textContent = `Leave empty for ${overview?.max_pages_default ?? 300}.`;
+}
+
+$("#url").addEventListener("input", updateHints);
+$("#name").addEventListener("input", () => {
+  $("#name").closest(".field").classList.remove("invalid");
+  updateHints();
+});
+
+// Suggestions from the pasted link ---------------------------------------------------
+
+const SUGGESTED_FIELDS = ["name", "prefix", "language", "description", "examples"];
+let suggestTimer = null;
+let suggestFor = ""; // the link the current suggestion belongs to
+let existing = null; // {key, name, origin} when the link is docs Citewise already has
+
+for (const id of SUGGESTED_FIELDS) {
+  $(`#${id}`).addEventListener("input", () => {
+    $(`#${id}`).dataset.edited = "1";
+    $(`#${id}`).classList.remove("suggested");
+  });
+}
+
+function looksLikeLink(value) {
+  return /^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/i.test(value);
+}
+
+function fill(id, value) {
+  const field = $(`#${id}`);
+  if (field.dataset.edited || !value) return;
+  field.value = value;
+  field.classList.add("suggested");
+}
+
+function setExisting(found) {
+  existing = found;
+  const note = $("#existing-note");
+  if (!found) {
+    note.hidden = true;
+    note.replaceChildren();
+    updateButton();
+    return;
+  }
+  note.hidden = false;
+  note.replaceChildren(
+    "Citewise already has ",
+    el("strong", { text: found.name }),
+    found.origin === "built-in"
+      ? ". Refreshing re-reads its docs repository and updates only the pages that changed."
+      : ". Refreshing reads its site again and updates only the pages that changed.",
+    el("button", { type: "button", class: "link-button", id: "add-anyway", text: "Add as new docs instead" }),
+  );
+  $("#add-anyway").addEventListener("click", () => setExisting(null));
+  updateButton();
+}
+
+function updateButton() {
+  const name = $("#name").value.trim();
+  addButton.textContent = existing
+    ? `Refresh ${existing.name}`
+    : name
+      ? `Index ${name}`
+      : "Index these docs";
+  $("#name").required = !existing;
+}
+
+function clearSuggestion() {
+  for (const id of SUGGESTED_FIELDS) {
+    const field = $(`#${id}`);
+    if (!field.dataset.edited) field.value = "";
+    field.classList.remove("suggested");
+  }
+  setExisting(null);
+}
+
+async function suggestFrom(url) {
+  if (url === suggestFor) return;
+  suggestFor = url;
+  const status = $("#suggest-status");
+  status.classList.remove("bad");
+  status.textContent = "Reading the page…";
   try {
-    const host = new URL(url).hostname.replace(/^(www|docs|doc|developer|dev)\./, "");
-    const word = host.split(".")[0];
-    return word.charAt(0).toUpperCase() + word.slice(1);
-  } catch {
-    return "Astro";
+    const result = await api("/v1/admin/suggest", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    });
+    if ($("#url").value.trim() !== url) return; // the link changed while we read
+    if (result.existing && !result.name) {
+      status.textContent = "";
+      setExisting(result.existing);
+      return;
+    }
+    fill("name", result.name);
+    fill("prefix", result.path_prefix);
+    fill("language", result.language);
+    fill("description", result.description);
+    fill("examples", result.examples.join("\n"));
+    if (result.description || result.examples.length) $("#more").open = true;
+    updateHints();
+    setExisting(result.existing);
+    status.textContent =
+      (result.note ? `${result.note} ` : "") +
+      "Filled in from the page. The highlighted boxes are suggestions: change anything before indexing.";
+  } catch (error) {
+    if (error.status === 401) {
+      signInExpired();
+      return;
+    }
+    if ($("#url").value.trim() !== url) return;
+    status.classList.add("bad");
+    status.textContent = `${sentence(error.message)} You can still fill in the boxes yourself.`;
+    suggestFor = "";
   }
 }
 
 $("#url").addEventListener("input", () => {
+  clearTimeout(suggestTimer);
   const url = $("#url").value.trim();
-  const withScheme = /^https?:\/\//i.test(url) ? url : `https://${url}`;
-  $("#prefix").placeholder = defaultPrefix(withScheme);
-  $("#name").placeholder = guessName(withScheme);
+  if (url !== suggestFor) {
+    clearSuggestion();
+    suggestFor = "";
+    $("#suggest-status").textContent = "";
+  }
+  if (looksLikeLink(url)) suggestTimer = setTimeout(() => suggestFrom(url), 700);
 });
+$("#name").addEventListener("input", updateButton);
 
 async function start(body) {
   addError.textContent = "";
@@ -391,10 +571,9 @@ async function start(body) {
     return started;
   } catch (error) {
     if (error.status === 401) {
-      showLibrary(false);
-      $("#unlock-error").textContent = "Your token was refused. Enter it again.";
+      signInExpired();
     } else {
-      addError.textContent = error.message;
+      addError.textContent = sentence(error.message);
       if (overview) renderOverview(); // puts back a Refresh button that was pressed
     }
     return null;
@@ -408,6 +587,21 @@ addForm.addEventListener("submit", async (event) => {
   const url = $("#url").value.trim();
   if (!url) {
     addError.textContent = "Paste a link to the docs first.";
+    $("#url").focus();
+    return;
+  }
+  if (existing) {
+    const started = await start({ framework: existing.key });
+    if (started) {
+      addForm.reset();
+      resetForm();
+    }
+    return;
+  }
+  if (!$("#name").value.trim()) {
+    addError.textContent = "Type a name for these docs, as it should show in the picker.";
+    $("#name").closest(".field").classList.add("invalid");
+    $("#name").focus();
     return;
   }
   const maxPages = $("#max-pages").value.trim();
@@ -425,7 +619,10 @@ addForm.addEventListener("submit", async (event) => {
       .slice(0, 3),
   };
   const started = await start(body);
-  if (started) addForm.reset();
+  if (started) {
+    addForm.reset();
+    resetForm();
+  }
 });
 
 $("#frameworks").addEventListener("click", (event) => {
@@ -438,13 +635,33 @@ $("#frameworks").addEventListener("click", (event) => {
 
 // Start -------------------------------------------------------------------------------
 
-if (token()) {
-  refresh()
-    .then(() => showLibrary(true))
-    .catch(() => {
+async function startPage() {
+  const params = new URLSearchParams(location.search);
+  const error = params.get("error");
+  if (error) history.replaceState(null, "", location.pathname); // a reload shouldn't repeat it
+
+  let session = { signed_in: false, github_sign_in: false, login: null };
+  try {
+    session = await api("/v1/admin/session");
+  } catch {
+    // Treated as signed out; the token still works.
+  }
+  $("#github-way").hidden = !session.github_sign_in;
+  const tokenWay = $("#token-way");
+  tokenWay.classList.toggle("only", !session.github_sign_in);
+  if (!session.github_sign_in) tokenWay.open = true;
+
+  if (session.signed_in || token()) {
+    signedInAs = session.signed_in ? session.login : null;
+    try {
+      await refresh();
+      showLibrary(true);
+      return;
+    } catch {
       sessionStorage.removeItem(TOKEN_KEY);
-      showLibrary(false);
-    });
-} else {
-  showLibrary(false);
+    }
+  }
+  showSignIn(error ? SIGN_IN_ERRORS[error] || "Sign-in didn't work. Try again." : "");
 }
+
+startPage();

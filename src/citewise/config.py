@@ -48,6 +48,20 @@ class Settings(BaseSettings):
     # every framework live in citewise/frameworks.py.
     fastapi_repo: str = "fastapi/fastapi"
 
+    # Signing in to the docs library (/admin) with GitHub. Create a GitHub OAuth app
+    # whose callback URL is <PUBLIC_BASE_URL>/admin/callback. Only the logins listed
+    # (comma-separated) may sign in. The session cookie is signed with
+    # ADMIN_SESSION_SECRET, a long random string. REVIEW_API_TOKEN keeps working
+    # for scripts and the CLI.
+    github_oauth_client_id: str | None = None
+    github_oauth_client_secret: SecretStr | None = None
+    admin_session_secret: SecretStr | None = None
+    admin_github_logins: str = ""
+    admin_session_days: int = 7
+    # This site's address, e.g. https://citewise-mu.vercel.app. Worked out from the
+    # request when empty.
+    public_base_url: str | None = None
+
     # Adding docs from a link (the admin page at /admin, or `citewise add-docs`).
     # "github" runs each index job in the repository's "Index docs" GitHub Actions
     # workflow, which suits Vercel: a crawl takes minutes, longer than a request may
