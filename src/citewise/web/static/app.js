@@ -124,17 +124,18 @@ function renderInline(text, citedNumbers) {
           ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`
           : match;
       });
-      html = html.replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, (match, group) =>
-        group
-          .split(",")
-          .map((n) => Number(n.trim()))
-          .map((n) =>
-            citedNumbers.has(n)
-              ? `<sup class="cite"><a href="#source-${n}" data-source="${n}" aria-label="Source ${n}">${n}</a></sup>`
-              : `<sup class="cite"><span>${n}</span></sup>`,
-          )
-          .join(""),
-      );
+      // A marker sits against the word before it, and markers that follow each other
+      // ("[4][2]" or "[4, 2]") share one superscript with commas between the numbers.
+      html = html.replace(/\s+(?=\[\d+(?:\s*,\s*\d+)*\])/g, "");
+      html = html.replace(/(?:\[\d+(?:\s*,\s*\d+)*\])+/g, (run) => {
+        const numbers = [...new Set(run.match(/\d+/g).map(Number))];
+        const links = numbers.map((n) =>
+          citedNumbers.has(n)
+            ? `<a href="#source-${n}" data-source="${n}" aria-label="Source ${n}">${n}</a>`
+            : `<span>${n}</span>`,
+        );
+        return `<sup class="cite">${links.join('<span class="cite-sep">,</span>')}</sup>`;
+      });
       return html;
     })
     .join("");
@@ -191,14 +192,33 @@ function renderBlocks(text, citedNumbers) {
   return out.join("");
 }
 
+const ILLUSTRATION = "**Illustration.**";
+
+function codeBlock(code, language) {
+  const lang = language ? `<span class="code-lang">${escapeHtml(language)}</span>` : "";
+  return `<div class="code"><div class="code-bar">${lang}<button type="button" class="code-copy" data-copy-code>Copy</button></div><pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre></div>`;
+}
+
 function renderMarkdown(text, citedNumbers) {
   const segments = String(text ?? "").split(/```([^\n`]*)\n([\s\S]*?)```/g);
   let html = "";
   for (let i = 0; i < segments.length; i += 3) {
-    html += renderBlocks(segments[i], citedNumbers);
-    if (i + 2 < segments.length) {
-      html += `<pre><code>${escapeHtml(segments[i + 2].replace(/\n$/, ""))}</code></pre>`;
+    let prose = segments[i];
+    const hasCode = i + 2 < segments.length;
+    // An example Citewise wrote (not quoted from the docs) comes as a paragraph that
+    // starts with the label, then its code block. Show the two together, set apart.
+    const labelAt = hasCode ? prose.lastIndexOf(ILLUSTRATION) : -1;
+    if (labelAt !== -1 && !prose.slice(labelAt).trim().includes("\n\n")) {
+      const note = prose.slice(labelAt + ILLUSTRATION.length).trim();
+      html += renderBlocks(prose.slice(0, labelAt), citedNumbers);
+      html +=
+        `<figure class="illustration"><figcaption><strong>Illustration</strong> ` +
+        `${renderInline(note, citedNumbers)}</figcaption>` +
+        `${codeBlock(segments[i + 2], segments[i + 1].trim())}</figure>`;
+      continue;
     }
+    html += renderBlocks(prose, citedNumbers);
+    if (hasCode) html += codeBlock(segments[i + 2], segments[i + 1].trim());
   }
   return html;
 }
@@ -688,6 +708,11 @@ resultEl.addEventListener("click", (event) => {
     textarea.value = question;
     clearRunFromUrl();
     if (question.length >= 3) ask(question);
+    return;
+  }
+  const copyCode = event.target.closest("[data-copy-code]");
+  if (copyCode) {
+    copyText(copyCode.closest(".code").querySelector("code").textContent, copyCode);
     return;
   }
   const copy = event.target.closest("[data-copy]");

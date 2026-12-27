@@ -86,6 +86,25 @@ def cited_numbers(answer: str) -> list[int]:
     return list(seen)
 
 
+def with_example(result: Draft, passages: list[Passage], framework: Framework) -> str:
+    """The draft's answer, with its model-written example appended as a labelled block.
+
+    The example only counts if it names passages that exist; one built from nothing
+    would be the model's memory dressed up as the docs.
+    """
+    answer = result.answer.strip()
+    example = result.example
+    if not result.answerable or example is None or not example.code.strip():
+        return answer
+    valid = {passage["number"] for passage in passages}
+    based_on = list(dict.fromkeys(n for n in example.based_on if n in valid))
+    if not based_on:
+        return answer
+    language = (example.language or framework.language).strip().lower().split()[0]
+    block = prompts.illustration_block(example.code, language, based_on)
+    return f"{answer}\n\n{block}"
+
+
 def build_citations(numbers: Iterable[int], passages: list[Passage]) -> list[Citation]:
     by_number = {passage["number"]: passage for passage in passages}
     return [
@@ -185,10 +204,11 @@ def build_graph(
             schema=Draft,
             max_tokens=config.draft_max_tokens,
         )
+        answer = with_example(result, state["passages"], framework_of(state))
         return {
-            "draft": result.answer.strip(),
+            "draft": answer,
             "answerable": result.answerable,
-            "citations": build_citations(cited_numbers(result.answer), state["passages"]),
+            "citations": build_citations(cited_numbers(answer), state["passages"]),
             "review_reasons": [] if result.answerable else ["model_unanswerable"],
             "usage": _usage("draft", completions),
         }

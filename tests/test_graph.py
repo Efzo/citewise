@@ -321,3 +321,47 @@ def test_search_adds_the_docs_word_for_a_renamed_feature():
         framework="nextjs",
     )
     assert retriever.queries == ["middleware redirect signed-out users proxy"]
+
+
+# Model-written examples ------------------------------------------------------------
+
+
+def test_model_written_example_is_appended_as_a_labelled_illustration():
+    draft = {
+        **GOOD_DRAFT,
+        "example": {"language": "Python", "code": "bg.add_task(f)\n", "based_on": [1, 9, 1]},
+    }
+    _, output, _, _, _ = run(fast=[IN_SCOPE, CONFIDENT], answer=[draft])
+
+    assert output["status"] == "answered"
+    answer = output["answer"]
+    assert answer.startswith(GOOD_DRAFT["answer"])
+    # Passage 9 doesn't exist, so the label names only passage 1.
+    assert "**Illustration.** Written for this answer from sources [1], not quoted" in answer
+    assert answer.endswith("```python\nbg.add_task(f)\n```")
+
+
+def test_example_with_no_real_source_is_dropped():
+    draft = {**GOOD_DRAFT, "example": {"language": "python", "code": "x()", "based_on": [9]}}
+    _, output, _, _, _ = run(fast=[IN_SCOPE, CONFIDENT], answer=[draft])
+
+    assert output["answer"] == GOOD_DRAFT["answer"]
+
+
+def test_self_check_is_told_an_illustration_is_allowed():
+    draft = {**GOOD_DRAFT, "example": {"code": "bg.add_task(f)", "based_on": [2]}}
+    _, _, fast, answer, _ = run(fast=[IN_SCOPE, CONFIDENT], answer=[draft])
+
+    assert "**Illustration.**" in fast.calls[1]["system"]
+    assert "**Illustration.**" in fast.calls[1]["prompt"]
+    assert "how-to question" in answer.calls[0]["system"]
+
+
+def test_examples_report_how_an_answer_shows_code():
+    from citewise.cli import code_kind
+
+    assert code_kind("Use it [1].\n\n```python\nx()\n```") == "docs code"
+    assert code_kind("Use it [1].\n\n**Illustration.** Written...\n\n```java\nx\n```") == (
+        "illustration"
+    )
+    assert code_kind("Plain [1].") == "no code"
