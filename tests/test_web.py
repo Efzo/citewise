@@ -32,6 +32,8 @@ def test_page_assets_are_served():
         ("/static/app.js", "javascript"),
         ("/static/styles.css", "text/css"),
         ("/static/favicon.svg", "image/svg+xml"),
+        ("/static/fonts/newsreader-latin-opsz-normal.woff2", "font/woff2"),
+        ("/static/fonts/ibm-plex-sans-latin-400-normal.woff2", "font/woff2"),
     ]:
         response = client.get(path)
         assert response.status_code == 200, path
@@ -88,3 +90,14 @@ def _request(headers: dict[str, str], host: str = "10.0.0.1") -> Request:
 def test_client_key_uses_the_first_forwarded_address():
     assert client_key(_request({"X-Forwarded-For": "198.51.100.7, 10.1.1.1"})) == "198.51.100.7"
     assert client_key(_request({})) == "10.0.0.1"
+
+
+def test_stylesheet_fonts_exist():
+    # Every font the stylesheet names is shipped with the page.
+    import re
+
+    css = (WEB_DIR / "static" / "styles.css").read_text()
+    urls = re.findall(r'url\("/static/([^"]+)"\)', css)
+    assert urls
+    for path in urls:
+        assert (WEB_DIR / "static" / path).is_file(), path
