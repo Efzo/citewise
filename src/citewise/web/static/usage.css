@@ -1,0 +1,401 @@
+/* The usage page (/admin/usage). Builds on styles.css and admin.css.
+   Chart colours: ink blue for answered, the rust accent for sent to review, and a
+   quiet grey for the rest. The blue and rust pair stays apart for colour-blind
+   readers in both modes; every chart also has labels and a numbers view. */
+
+:root {
+  --series-answered: #2f63a0;
+  --series-review: #c2501f;
+  --series-other: #cfc9bd;
+  --grid: #ebe7df;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --series-answered: #6d9fdc;
+    --series-review: #e07a4c;
+    --series-other: #4a463f;
+    --grid: #2a2824;
+  }
+}
+
+.usage .admin-intro {
+  max-width: 760px;
+}
+
+.usage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+  margin-bottom: 18px;
+}
+.range {
+  display: inline-flex;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--surface);
+}
+.range button {
+  padding: 6px 14px;
+  border: 0;
+  border-left: 1px solid var(--rule-strong);
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.range button:first-child {
+  border-left: 0;
+}
+.range button:hover {
+  color: var(--accent);
+}
+.range button[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+.usage-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* Totals -------------------------------------------------------------------------- */
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0;
+  border-top: 1px solid var(--rule-strong);
+  border-bottom: 1px solid var(--rule);
+}
+.tile {
+  padding: 16px 16px 16px 0;
+}
+.tile + .tile {
+  padding-left: 16px;
+  border-left: 1px solid var(--rule);
+}
+.tile-label {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+}
+.tile-value {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--serif);
+  font-size: 34px;
+  font-weight: 500;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  font-variation-settings: "opsz" 48;
+}
+.tile-note {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.tile.bad .tile-value {
+  color: var(--bad);
+}
+
+/* Charts -------------------------------------------------------------------------- */
+
+.section-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+.swatch.answered {
+  background: var(--series-answered);
+}
+.swatch.review {
+  background: var(--series-review);
+}
+.swatch.other {
+  background: var(--series-other);
+}
+
+.chart {
+  position: relative;
+  margin-top: 14px;
+  height: 220px;
+}
+.chart.short {
+  height: 150px;
+}
+.chart svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.chart .grid {
+  stroke: var(--grid);
+  stroke-width: 1;
+}
+.chart .baseline {
+  stroke: var(--rule-strong);
+  stroke-width: 1;
+}
+.chart .tick {
+  fill: var(--muted);
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.chart .answered {
+  fill: var(--series-answered);
+}
+.chart .review {
+  fill: var(--series-review);
+}
+.chart .other {
+  fill: var(--series-other);
+}
+.chart .views {
+  fill: var(--ink-2);
+}
+.chart .hit {
+  fill: transparent;
+  cursor: default;
+}
+.chart .hit:hover,
+.chart .hit.active {
+  fill: var(--ink);
+  fill-opacity: 0.05;
+}
+.chart .threshold {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+.chart .threshold-label {
+  fill: var(--ink);
+  font-size: 11.5px;
+}
+.chart-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  border: 1px dashed var(--rule-strong);
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.tooltip {
+  position: fixed;
+  z-index: 10;
+  min-width: 150px;
+  padding: 8px 10px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.08);
+  font-size: 13px;
+  line-height: 1.45;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+.tooltip strong {
+  display: block;
+  margin-bottom: 2px;
+  font-weight: 600;
+}
+.tooltip .row {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+}
+.tooltip .row span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+}
+
+.numbers {
+  margin-top: 16px;
+}
+.numbers summary {
+  color: var(--ink-2);
+  font-size: 14px;
+  cursor: pointer;
+}
+.daily-table {
+  max-width: 760px;
+}
+
+/* Horizontal bars --------------------------------------------------------------------- */
+
+.usage-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 0 48px;
+}
+.bars {
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+}
+.bars li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 3em;
+  gap: 2px 12px;
+  padding: 6px 0;
+}
+.bars .bar-label {
+  color: var(--ink-2);
+}
+.bars .bar-count {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.bars .bar-track {
+  grid-column: 1 / -1;
+  height: 8px;
+}
+.bars .bar-fill {
+  display: block;
+  height: 100%;
+  min-width: 3px;
+  border-radius: 0 4px 4px 0;
+  background: var(--series-review);
+}
+.bars.errors .bar-fill {
+  background: var(--bad);
+}
+.bars .empty {
+  display: block;
+  color: var(--muted);
+}
+
+.queue {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+  color: var(--ink-2);
+  font-size: 14px;
+}
+.queue strong {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Recent questions -------------------------------------------------------------------- */
+
+.recent {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+}
+.recent li {
+  display: grid;
+  grid-template-columns: 8.5em 7.5em minmax(0, 1fr) auto;
+  gap: 4px 14px;
+  align-items: baseline;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.recent time,
+.recent .fw {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.recent .q {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.recent .detail {
+  color: var(--muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.outcome {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 0 6px;
+  border-radius: 3px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.outcome.answered {
+  background: color-mix(in srgb, var(--series-answered) 14%, transparent);
+  color: var(--series-answered);
+}
+.outcome.pending_review {
+  background: color-mix(in srgb, var(--series-review) 14%, transparent);
+  color: var(--accent);
+}
+.outcome.declined {
+  background: var(--code-bg);
+  color: var(--ink-2);
+}
+.outcome.error {
+  background: color-mix(in srgb, var(--bad) 14%, transparent);
+  color: var(--bad);
+}
+.recent .empty {
+  display: block;
+  color: var(--muted);
+}
+
+.usage-foot {
+  margin: 36px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  max-width: 760px;
+}
+
+@media (max-width: 700px) {
+  .tile + .tile {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .recent li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .recent .q {
+    grid-column: 1 / -1;
+  }
+  .library .wide {
+    display: none;
+  }
+}

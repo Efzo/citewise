@@ -15,9 +15,15 @@
   <body>
     <header class="masthead">
       <div class="page masthead-inner">
-        <a class="wordmark" href="/">Citewise</a>
+        <div class="masthead-left">
+          <a class="wordmark" href="/">Citewise</a>
+          <nav class="admin-nav" aria-label="Admin pages">
+            <a href="/admin" aria-current="page">Docs library</a>
+            <a href="/admin/usage">Usage</a>
+          </nav>
+        </div>
         <span class="masthead-note"
-          ><span id="who">Docs library</span>
+          ><span id="who"></span>
           <button type="button" id="lock" class="link-button" hidden>Sign out</button></span
         >
       </div>
@@ -37,7 +43,7 @@
         <h2 id="unlock-title" class="visually-hidden">Sign in</h2>
         <p class="sign-in-error" id="unlock-error" role="alert"></p>
         <div id="github-way" class="github-way" hidden>
-          <a id="github-sign-in" class="primary github-button" href="/admin/login">
+          <a id="github-sign-in" class="primary github-button" href="/admin/login?next=library">
             <svg aria-hidden="true" viewBox="0 0 16 16" width="18" height="18">
               <path
                 fill="currentColor"

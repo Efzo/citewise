@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     # Questions each client IP may ask per hour through POST /v1/ask (the public
     # question page uses it). 0 turns the limit off. Counted per server process.
     ask_rate_limit_per_hour: int = 20
+    # The admin usage page (/admin/usage) counts page views and keeps one small row
+    # per question, with no visitor details. False stops recording. Rows older than
+    # USAGE_KEEP_DAYS are deleted.
+    usage_tracking: bool = True
+    usage_keep_days: int = 365
 
     github_token: SecretStr | None = None
     # Where `citewise ingest-issues` reads closed issues from. Docs sources for

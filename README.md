@@ -117,6 +117,7 @@ Set `REVIEW_API_TOKEN` before deploying anywhere public: the review endpoints th
 | `GET /v1/reviews?status=pending` | List the review queue (or decided reviews by outcome). |
 | `GET /v1/reviews/{thread_id}` | One review with its draft, passages and self-check. |
 | `POST /v1/reviews/{thread_id}/decision` | `approve`, `edit` (with `answer`) or `reject`. Resumes the run. |
+| `GET /admin/usage`, `GET /v1/admin/usage?days=30&tz=…` | The usage page and its report (admin sign-in or token). |
 
 ## Frameworks
 
@@ -184,6 +185,26 @@ Setup for the deployed app:
 Optional: `INDEX_GITHUB_REPO` (default `Efzo/citewise`), `INDEX_WORKFLOW_REF` (default `main`), `STORAGE_LIMIT_MB`, `CRAWL_MAX_PAGES`.
 
 Frameworks added from a link use the framework's name in the prompts where a built-in framework names its language, unless "Code examples in" is filled in, and "What it covers" (optional) becomes the line the classifier uses to decide what's in scope.
+
+## Usage page
+
+`/admin/usage`, behind the same sign-in as the docs library, shows how the question page is used over the last 7, 30 or 90 days, by day in the browser's time zone:
+
+- page views, questions, the share answered directly and sent to review, the median and 95th-percentile answer time, and errors
+- questions per day by outcome, and page views per day (with the daily numbers as a table)
+- each framework's questions, outcomes, average self-check confidence and median time
+- why answers went to review, what's waiting in the review queue and what reviewers decided
+- how self-check confidence is spread against `REVIEW_CONFIDENCE_THRESHOLD`, and what failed
+- the 20 latest questions with their outcome, confidence and time, plus tokens used and questions the hourly limit turned away
+
+It's built to stay small and to keep nothing about visitors (`db/migrations/0006_usage.sql`, `usage.py`):
+
+| Table | What a row holds |
+| --- | --- |
+| `usage_hourly` | one counter per metric per hour: page views (`page_view`) and questions the rate limit refused (`rate_limited`) |
+| `usage_questions` | one row per question: framework, outcome, review reasons or error, confidence, milliseconds, tokens, and the question cut to 160 characters |
+
+No IP address, cookie or browser detail is stored. Page views come from a beacon the question page sends once per load (`POST /v1/usage/view`), so bots and link previews that don't run scripts aren't counted, and self-declared bots are skipped. Rows older than `USAGE_KEEP_DAYS` (365) are deleted; `USAGE_TRACKING=false` stops recording. A thousand questions take roughly 250 KB. A failed write is logged and dropped, so counting never holds up an answer.
 
 ## The question page
 
@@ -288,7 +309,8 @@ src/citewise/
   api/app.py             FastAPI service
   api/ratelimit.py       per-IP limit on POST /v1/ask
   api/adminauth.py       Sign in with GitHub for the docs library
-  web/                   the question page and the docs library (admin.html); static/ (no build step)
+  api/usage.py           the usage page's API and the page-view beacon
+  web/                   the question page, the docs library (admin.html) and usage (usage.html); static/ (no build step)
   db/                    connections, pool, migration runner, SQL migrations
   ingest/
     chunking.py          heading-aware markdown chunker
@@ -303,6 +325,7 @@ src/citewise/
   docsources.py          frameworks added from a link, index jobs, storage use
   indexjobs.py           start and run the background index jobs
   docsuggest.py          fill in the docs library form from a pasted link
+  usage.py               recording usage, and the report behind /admin/usage
   retrieval/hybrid.py    vector + keyword search with rank fusion
   embeddings.py          OpenAI and offline hash embedders
   frameworks.py          the built-in frameworks and the registry that adds the linked ones

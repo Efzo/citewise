@@ -101,7 +101,7 @@ function showLibrary(show) {
   library.hidden = !show;
   unlockPanel.hidden = show;
   lockButton.hidden = !show;
-  $("#who").textContent = show && signedInAs ? `Signed in as ${signedInAs}` : "Docs library";
+  $("#who").textContent = show && signedInAs ? `Signed in as ${signedInAs}` : "";
 }
 
 function showSignIn(message) {

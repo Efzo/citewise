@@ -42,6 +42,9 @@ log = logging.getLogger(__name__)
 
 SESSION_COOKIE = "citewise_admin"
 STATE_COOKIE = "citewise_oauth_state"
+# Which admin page to come back to after GitHub; only these names are accepted.
+NEXT_COOKIE = "citewise_oauth_next"
+ADMIN_PAGES = {"library": "/admin", "usage": "/admin/usage"}
 STATE_MAX_AGE = 600  # seconds a sign-in may take at GitHub
 GITHUB_AUTHORIZE = "https://github.com/login/oauth/authorize"
 GITHUB_TOKEN = "https://github.com/login/oauth/access_token"
@@ -231,14 +234,18 @@ def github_login_for_code(code: str, redirect_uri: str, settings: Settings) -> s
     return str(login)
 
 
-def _back_to_admin(error: str | None = None) -> RedirectResponse:
-    return RedirectResponse("/admin" + (f"?error={error}" if error else ""), status_code=303)
+def _back_to_admin(error: str | None = None, page: str | None = None) -> RedirectResponse:
+    path = ADMIN_PAGES.get(page or "library", "/admin")
+    return RedirectResponse(path + (f"?error={error}" if error else ""), status_code=303)
 
 
 @router.get("/admin/login", include_in_schema=False)
-def admin_login(request: Request, settings: SettingsDep) -> RedirectResponse:
+def admin_login(
+    request: Request, settings: SettingsDep, next: str | None = None
+) -> RedirectResponse:
+    page = next if next in ADMIN_PAGES else "library"
     if not github_sign_in_enabled(settings):
-        return _back_to_admin("not_configured")
+        return _back_to_admin("not_configured", page)
     state = secrets.token_urlsafe(32)
     query = urlencode(
         {
@@ -258,6 +265,15 @@ def admin_login(request: Request, settings: SettingsDep) -> RedirectResponse:
         secure=_secure(request, settings),
         samesite="lax",
     )
+    response.set_cookie(
+        NEXT_COOKIE,
+        page,
+        max_age=STATE_MAX_AGE,
+        path="/admin",
+        httponly=True,
+        secure=_secure(request, settings),
+        samesite="lax",
+    )
     return response
 
 
@@ -270,25 +286,26 @@ def admin_callback(
     error: str | None = None,
 ) -> RedirectResponse:
     expected = request.cookies.get(STATE_COOKIE)
+    page = request.cookies.get(NEXT_COOKIE)
     if error:  # the person pressed Cancel at GitHub
-        response = _back_to_admin("cancelled")
+        response = _back_to_admin("cancelled", page)
     elif not github_sign_in_enabled(settings):
-        response = _back_to_admin("not_configured")
+        response = _back_to_admin("not_configured", page)
     elif not (code and state and expected and secrets.compare_digest(state, expected)):
-        response = _back_to_admin("expired")
+        response = _back_to_admin("expired", page)
     else:
         redirect_uri = f"{public_base_url(request, settings)}/admin/callback"
         try:
             login = github_login_for_code(code, redirect_uri, settings)
         except (SignInError, httpx.HTTPError, ValueError) as failure:
             log.warning("GitHub sign-in failed: %s", failure)
-            response = _back_to_admin("github")
+            response = _back_to_admin("github", page)
         else:
             if login.lower() not in allowed_logins(settings):
                 log.warning("GitHub sign-in refused for %s", login)
-                response = _back_to_admin("not_allowed")
+                response = _back_to_admin("not_allowed", page)
             else:
-                response = _back_to_admin()
+                response = _back_to_admin(page=page)
                 response.set_cookie(
                     SESSION_COOKIE,
                     make_session(
@@ -303,6 +320,7 @@ def admin_callback(
                     samesite="lax",
                 )
     response.delete_cookie(STATE_COOKIE, path="/admin")
+    response.delete_cookie(NEXT_COOKIE, path="/admin")
     return response
 
 

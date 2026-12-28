@@ -132,7 +132,7 @@ def test_missing_model_key_is_a_503_with_the_reason(monkeypatch):
             self.closed = True
 
     pool = DummyPool()
-    monkeypatch.setattr("citewise.api.app.open_pool", lambda url: pool)
+    monkeypatch.setattr("citewise.api.shared.open_pool", lambda url: pool)
     monkeypatch.setattr("citewise.api.app.build_agent_service", no_key)
     app.dependency_overrides[get_settings] = lambda: Settings(
         _env_file=None, database_url="postgresql://x@localhost/x"
@@ -141,7 +141,8 @@ def test_missing_model_key_is_a_503_with_the_reason(monkeypatch):
     response = TestClient(app).post("/v1/ask", json={"question": "Run code after response?"})
     assert response.status_code == 503
     assert "ANTHROPIC_API_KEY" in response.json()["detail"]
-    assert pool.closed
+    # The pool is shared (the usage counters use it too), so it stays open for reuse.
+    assert app.state.pool is pool and not pool.closed
 
 
 def test_ask_is_rate_limited_per_client():

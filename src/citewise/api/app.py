@@ -12,6 +12,7 @@ import math
 import mimetypes
 import secrets
 import threading
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -37,8 +38,12 @@ from citewise.agent.runtime import build_agent_service
 from citewise.api.adminauth import AdminDep
 from citewise.api.adminauth import router as admin_auth_router
 from citewise.api.ratelimit import RateLimiter, client_key
+from citewise.api.shared import shared_pool
+from citewise.api.usage import UsageDep
+from citewise.api.usage import admin_router as usage_admin_router
+from citewise.api.usage import router as usage_router
 from citewise.config import Settings, get_settings
-from citewise.db import connect, open_pool
+from citewise.db import connect
 from citewise.docsources import (
     JobConflict,
     delete_framework_rows,
@@ -55,6 +60,7 @@ from citewise.frameworks import DEFAULT_FRAMEWORK, FRAMEWORKS, get_framework
 from citewise.indexjobs import DispatchError, IndexRequest, StorageFull, dispatch, request_index
 from citewise.models import ModelOutputError
 from citewise.retrieval import hybrid_search
+from citewise.usage import RATE_LIMITED, QuestionEvent
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +121,7 @@ mimetypes.add_type("font/woff2", ".woff2")
 
 app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
 app.include_router(admin_auth_router)
+app.include_router(usage_router)
 
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -128,6 +135,14 @@ def question_page() -> HTMLResponse:
 def admin_page() -> HTMLResponse:
     """Add docs from a link. The page itself is static; its API calls need the token."""
     html = (WEB_DIR / "admin.html").read_text(encoding="utf-8")
+    headers = {**_PAGE_HEADERS, "X-Robots-Tag": "noindex"}
+    return HTMLResponse(html.replace("{{VERSION}}", __version__), headers=headers)
+
+
+@app.get("/admin/usage", response_class=HTMLResponse, include_in_schema=False)
+def admin_usage_page() -> HTMLResponse:
+    """Usage of the question page. Static too; its API call needs the sign-in or token."""
+    html = (WEB_DIR / "usage.html").read_text(encoding="utf-8")
     headers = {**_PAGE_HEADERS, "X-Robots-Tag": "noindex"}
     return HTMLResponse(html.replace("{{VERSION}}", __version__), headers=headers)
 
@@ -309,13 +324,10 @@ def get_agent_service(request: Request, settings: SettingsDep) -> AgentService:
         raise HTTPException(status_code=503, detail="DATABASE_URL not set")
     with _agent_lock:
         if getattr(state, "agent_service", None) is None:
-            pool = open_pool(settings.database_url)
             try:
-                state.agent_service = build_agent_service(settings, pool)
+                state.agent_service = build_agent_service(settings, shared_pool(state, settings))
             except RuntimeError as error:  # a missing API key, for example
-                pool.close()
                 raise HTTPException(status_code=503, detail=str(error)) from error
-            state.pool = pool
     return state.agent_service
 
 
@@ -324,7 +336,7 @@ AgentDep = Annotated[AgentService, Depends(get_agent_service)]
 _limiter_lock = threading.Lock()
 
 
-def limit_asks(request: Request, settings: SettingsDep) -> None:
+def limit_asks(request: Request, settings: SettingsDep, usage: UsageDep) -> None:
     """Cap questions per client IP per hour (ASK_RATE_LIMIT_PER_HOUR; 0 turns it off).
 
     POST /v1/ask is public because the question page calls it, and every question
@@ -340,6 +352,8 @@ def limit_asks(request: Request, settings: SettingsDep) -> None:
             limiter = state.ask_limiter = RateLimiter(limit, window_seconds=3600)
     retry_after = limiter.hit(client_key(request))
     if retry_after is not None:
+        if usage is not None:
+            usage.count(RATE_LIMITED)
         raise HTTPException(
             status_code=429,
             detail="too many questions from this address; try again later",
@@ -450,15 +464,40 @@ class ReviewDetail(ReviewSummary):
     tags=["agent"],
     dependencies=[RegistryDep, Depends(limit_asks)],
 )
-def ask(request: AskRequest, agent: AgentDep) -> AskResponse:
+def ask(request: AskRequest, agent: AgentDep, usage: UsageDep) -> AskResponse:
     """Answer a question with citations, or hold the answer for human review."""
+    started = time.perf_counter()
+
+    def record(outcome: str, **details) -> None:
+        if usage is not None:
+            usage.question(
+                QuestionEvent(
+                    framework=request.framework,
+                    outcome=outcome,
+                    duration_ms=round((time.perf_counter() - started) * 1000),
+                    question=request.question,
+                    **details,
+                )
+            )
+
     try:
         result = agent.ask(request.question, request.framework)
     except ModelOutputError as error:
         log.warning("model output unusable: %s", error)
+        record("error", reasons=["model_output"])
         raise HTTPException(
             status_code=502, detail="the model returned an unusable reply"
         ) from error
+    except Exception as error:
+        record("error", reasons=[type(error).__name__])
+        raise
+    record(
+        QuestionEvent.outcome_of(result.status),
+        reasons=list(result.review_reasons),
+        confidence=result.confidence,
+        input_tokens=sum(int(row.get("input_tokens") or 0) for row in result.usage),
+        output_tokens=sum(int(row.get("output_tokens") or 0) for row in result.usage),
+    )
     return AskResponse.from_result(result)
 
 
@@ -842,3 +881,8 @@ def remove_docs(key: str, settings: SettingsDep) -> Removed:
         passages=removal.chunks,
         storage=_storage_info(storage, settings),
     )
+
+
+# Admin: usage (citewise.api.usage) -----------------------------------------------------
+
+app.include_router(usage_admin_router, dependencies=[RegistryDep])
