@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from citewise.db import apply_migrations, connect
+from citewise.db import apply_migrations, connect, health
 
 FIXTURES = Path(__file__).parent / "fixtures"
 TEST_DATABASE_URL = os.environ.get("CITEWISE_TEST_DATABASE_URL")
@@ -25,6 +25,14 @@ _TABLES = (
     "checkpoints",
     "checkpoint_migrations",
 )
+
+
+@pytest.fixture(autouse=True)
+def _fresh_database_health():
+    """Each test starts with no remembered connection failure."""
+    health.reset()
+    yield
+    health.reset()
 
 
 @pytest.fixture

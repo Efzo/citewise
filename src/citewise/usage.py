@@ -23,6 +23,8 @@ from datetime import date, timedelta
 import psycopg
 from psycopg_pool import ConnectionPool
 
+from citewise.db import health
+
 log = logging.getLogger(__name__)
 
 PAGE_VIEW = "page_view"
@@ -127,6 +129,10 @@ class UsageRecorder:
     _prune_lock = threading.Lock()
 
     def _write(self, action: Callable[[psycopg.Connection], None]) -> None:
+        if health.recent_failure() is not None:
+            # The database just failed; don't hold the request up waiting for it.
+            log.warning("usage not recorded: database unavailable")
+            return
         try:
             with self._pool().connection(timeout=3) as conn:
                 action(conn)

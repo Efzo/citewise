@@ -20,7 +20,7 @@ from typing import Annotated, Literal
 
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import AfterValidator, BaseModel, Field
 
@@ -44,6 +44,8 @@ from citewise.api.usage import admin_router as usage_admin_router
 from citewise.api.usage import router as usage_router
 from citewise.config import Settings, get_settings
 from citewise.db import connect
+from citewise.db import health as db_health
+from citewise.db.addresses import ipv4_only
 from citewise.docsources import (
     JobConflict,
     delete_framework_rows,
@@ -99,6 +101,48 @@ app = FastAPI(
     summary="Cited, self-checked answers from official framework docs, with human review.",
     lifespan=lifespan,
 )
+
+
+# Database errors ------------------------------------------------------------------
+
+# What a visitor sees when the database can't be used. The reason, with the host and
+# user it tried, is for the admin: the logs and GET /v1/admin/database.
+DATABASE_DOWN_DETAIL = "citewise can't reach its database right now"
+
+
+def _database_down(error: BaseException | None) -> JSONResponse:
+    settings = get_settings()
+    cause = error.cause if isinstance(error, db_health.DatabaseUnavailable) else error
+    # Waiting on the pool timed out: the last connection failure says why.
+    if cause is None or "PoolTimeout" in type(cause).__name__:
+        cause = db_health.last_failure() or cause
+    diagnosis = db_health.diagnose(cause)
+    line = db_health.sanitize(db_health.first_line(cause), settings.database_url) if cause else ""
+    log.error("database unavailable (%s): %s", diagnosis.kind, line or diagnosis.summary)
+    return JSONResponse(
+        status_code=503,
+        content={"detail": DATABASE_DOWN_DETAIL, "code": "database_unavailable"},
+    )
+
+
+@app.exception_handler(db_health.DatabaseUnavailable)
+async def database_unavailable_handler(request: Request, error: Exception) -> JSONResponse:
+    return _database_down(error)
+
+
+@app.exception_handler(psycopg.OperationalError)
+async def database_error_handler(request: Request, error: Exception) -> JSONResponse:
+    return _database_down(error)
+
+
+def database_ready() -> None:
+    """Answer at once, rather than wait on the pool again, after a fresh failure."""
+    failure = db_health.recent_failure()
+    if failure is not None:
+        raise db_health.DatabaseUnavailable(failure)
+
+
+DatabaseReadyDep = Depends(database_ready)
 
 
 # Question page --------------------------------------------------------------------
@@ -224,8 +268,12 @@ class FrameworkInfo(BaseModel):
     tags=["retrieval"],
     dependencies=[RegistryDep],
 )
-def list_frameworks(settings: SettingsDep) -> list[FrameworkInfo]:
-    """The frameworks Citewise knows, with how many passages of each are searchable."""
+def list_frameworks(settings: SettingsDep, response: Response) -> list[FrameworkInfo]:
+    """The frameworks Citewise knows, with how many passages of each are searchable.
+
+    When the database can't be read, the counts are null and the response carries
+    ``X-Citewise-Database: unavailable`` so the page can say so.
+    """
     counts: dict[str, int] | None = None
     if settings.database_url:
         try:
@@ -237,6 +285,7 @@ def list_frameworks(settings: SettingsDep) -> list[FrameworkInfo]:
             counts = {row["framework"]: row["n"] for row in rows}
         except psycopg.Error as error:
             log.warning("could not count indexed chunks: %s", type(error).__name__)
+            response.headers["X-Citewise-Database"] = "unavailable"
     return [
         FrameworkInfo(
             key=framework.key,
@@ -462,7 +511,7 @@ class ReviewDetail(ReviewSummary):
     "/v1/ask",
     response_model=AskResponse,
     tags=["agent"],
-    dependencies=[RegistryDep, Depends(limit_asks)],
+    dependencies=[DatabaseReadyDep, RegistryDep, Depends(limit_asks)],
 )
 def ask(request: AskRequest, agent: AgentDep, usage: UsageDep) -> AskResponse:
     """Answer a question with citations, or hold the answer for human review."""
@@ -670,6 +719,75 @@ def _not_migrated() -> HTTPException:
     return HTTPException(
         status_code=503,
         detail="the database needs the new tables: run `citewise migrate` against it once",
+    )
+
+
+class DatabaseCheck(BaseModel):
+    ok: bool
+    kind: str = Field(
+        description="ok, not_set, auth, no_database, unreachable, timeout, busy or unknown."
+    )
+    summary: str
+    fix: str | None = None
+    host: str | None = None
+    port: str | None = None
+    user: str | None = None
+    database: str | None = None
+    ipv4_only: bool = Field(description="Whether connections go to IPv4 addresses only.")
+    addresses: list[str] = Field(description="The addresses this server resolves the host to.")
+    error: str | None = Field(default=None, description="The driver's message, password removed.")
+    server_version: str | None = None
+    elapsed_ms: int
+
+
+@app.get(
+    "/v1/admin/database",
+    response_model=DatabaseCheck,
+    tags=["admin"],
+    dependencies=[AdminDep],
+)
+def admin_database(settings: SettingsDep) -> DatabaseCheck:
+    """Connect once, now, and say whether it worked and, if not, why."""
+    four = ipv4_only()
+    if not settings.database_url:
+        return DatabaseCheck(
+            ok=False,
+            kind="not_set",
+            summary="DATABASE_URL isn't set on this server.",
+            fix="Add DATABASE_URL to this server's settings (for Vercel: Production), "
+            "then redeploy.",
+            ipv4_only=four,
+            addresses=[],
+            elapsed_ms=0,
+        )
+    target = db_health.describe_target(settings.database_url)
+    addresses = db_health.resolve(target["host"], target["port"], four)
+    started = time.perf_counter()
+    try:
+        with connect(settings.database_url, register_vector_type=False) as conn:
+            version = conn.execute("SHOW server_version").fetchone()["server_version"]
+    except psycopg.Error as error:
+        diagnosis = db_health.diagnose(error)
+        return DatabaseCheck(
+            ok=False,
+            kind=diagnosis.kind,
+            summary=diagnosis.summary,
+            fix=diagnosis.fix,
+            **target,
+            ipv4_only=four,
+            addresses=addresses,
+            error=db_health.sanitize(db_health.first_line(error), settings.database_url),
+            elapsed_ms=round((time.perf_counter() - started) * 1000),
+        )
+    return DatabaseCheck(
+        ok=True,
+        kind="ok",
+        summary="Connected.",
+        **target,
+        ipv4_only=four,
+        addresses=addresses,
+        server_version=version,
+        elapsed_ms=round((time.perf_counter() - started) * 1000),
     )
 
 

@@ -525,3 +525,42 @@ a.github-button:hover {
   color: var(--ink-2);
   font-size: 14px;
 }
+
+/* The database line at the top of the library. */
+.db-status {
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.db-status p {
+  margin: 0;
+}
+.db-status p + p {
+  margin-top: 6px;
+}
+.db-status .db-head.ok {
+  color: var(--ok);
+}
+.db-status .db-head.bad {
+  color: var(--bad);
+}
+.db-status .db-meta {
+  color: var(--muted);
+}
+.db-status code {
+  display: block;
+  margin-top: 6px;
+  padding: 8px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 12px;
+  background: var(--accent-soft);
+  border-radius: var(--radius);
+}
+.library-error {
+  max-width: 760px;
+  margin: -12px 0 28px;
+  color: var(--bad);
+  font-family: var(--sans);
+  font-size: 14px;
+}
