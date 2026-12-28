@@ -21,3 +21,19 @@ def test_embedding_text_keeps_the_question_as_asked():
     assert embedding_text("response_model filter", "Why are fields missing?") == (
         "Why are fields missing?\nresponse_model filter"
     )
+
+
+def test_a_new_process_loads_at_once_even_if_its_clock_just_started(monkeypatch):
+    """Serverless instances start with a monotonic clock near zero."""
+    from citewise.frameworks import BUILT_IN, FrameworkRegistry
+
+    monkeypatch.setattr("citewise.frameworks.time.monotonic", lambda: 5.0)
+    registry = FrameworkRegistry(BUILT_IN)
+    registry.set_loader(lambda: ([], ["flask"]))
+    assert registry.refresh(max_age_seconds=60)
+    assert "flask" not in registry
+    calls = []
+    registry.set_loader(lambda: calls.append(1) or ([], []))
+    registry.refresh(max_age_seconds=60)
+    registry.refresh(max_age_seconds=60)
+    assert calls == [1]  # loads once, then waits out the age
