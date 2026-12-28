@@ -974,3 +974,13 @@ a.source-card:hover .source-title,
     transition: none !important;
   }
 }
+
+/* Said above the result when the server can't answer, e.g. its database is down. */
+.service-notice {
+  margin: 1rem 0 0;
+  padding: 0.75rem 1rem;
+  border-left: 3px solid var(--bad);
+  color: var(--bad);
+  font-size: 0.95rem;
+  line-height: 1.45;
+}

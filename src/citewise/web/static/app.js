@@ -459,13 +459,31 @@ function renderLoading(question, caption, framework) {
 
 // Errors from the API, in plain words ------------------------------------------------
 
+const DATABASE_DOWN = [
+  "Citewise can't reach its database right now.",
+  "Your question is fine: the problem is on Citewise's side. Please try again in a few minutes.",
+];
+
+function showServiceNotice(text) {
+  const notice = document.getElementById("service-notice");
+  if (!notice) return;
+  notice.textContent = text;
+  notice.hidden = !text;
+}
+
 async function describeError(response) {
   let detail = "";
+  let code = "";
   try {
     const body = await response.json();
     detail = typeof body.detail === "string" ? body.detail : "";
+    code = typeof body.code === "string" ? body.code : "";
   } catch {
     // not JSON
+  }
+  if (code === "database_unavailable") {
+    showServiceNotice(DATABASE_DOWN.join(" "));
+    return DATABASE_DOWN;
   }
   if (response.status === 429) {
     const seconds = Number(response.headers.get("Retry-After")) || 0;
@@ -486,6 +504,12 @@ async function describeError(response) {
   }
   if (response.status === 404) {
     return ["That run wasn't found.", "The link may be wrong, or the run may have been removed."];
+  }
+  if (response.status >= 500) {
+    return [
+      `Citewise ran into a problem on its side (error ${response.status}).`,
+      "Your question is fine. Please try again in a minute.",
+    ];
   }
   return [`The server answered with an error (${response.status}).`, detail];
 }
@@ -517,6 +541,7 @@ async function ask(question) {
       renderError(...(await describeError(response)));
       return;
     }
+    showServiceNotice("");
     renderResult(await response.json(), question, performance.now() - started);
   } catch (error) {
     if (error.name === "AbortError") {
@@ -642,10 +667,24 @@ function applyFramework(key, { remember = true } = {}) {
 async function loadFrameworks() {
   try {
     const response = await fetch("/v1/frameworks");
-    if (!response.ok) return;
+    if (!response.ok) {
+      showServiceNotice(
+        "Citewise couldn't load its list of frameworks just now, so only FastAPI is shown. Reload the page to try again.",
+      );
+      return;
+    }
     const list = await response.json();
+    const databaseDown = response.headers.get("X-Citewise-Database") === "unavailable";
+    if (databaseDown) {
+      showServiceNotice(
+        `${DATABASE_DOWN[0]} Questions can't be answered until it's back. Please try again in a few minutes.`,
+      );
+    }
     // Offer the frameworks whose docs are indexed; FastAPI stays as the fallback.
-    const usable = list.filter((f) => f.indexed_chunks > 0 || f.key === "fastapi");
+    // With the database down the counts are unknown, so every framework is listed.
+    const usable = databaseDown
+      ? list
+      : list.filter((f) => f.indexed_chunks > 0 || f.key === "fastapi");
     frameworks = Object.fromEntries(usable.map((f) => [f.key, f]));
     frameworkSelect.innerHTML = usable
       .map((f) => `<option value="${escapeHtml(f.key)}">${escapeHtml(f.name)}</option>`)
@@ -656,7 +695,9 @@ async function loadFrameworks() {
       line.textContent = `Answers from the official docs of ${names.slice(0, -1).join(", ")} and ${names.at(-1)}.`;
     }
   } catch {
-    // keep FastAPI only
+    showServiceNotice(
+      "Citewise couldn't load its list of frameworks just now, so only FastAPI is shown. Reload the page to try again.",
+    );
   }
 }
 

@@ -5,6 +5,7 @@
 // The admin token still works instead, sent as a bearer token and kept in
 // sessionStorage, so it's gone when the tab closes.
 //   GET  /v1/admin/session      signed in? is GitHub sign-in set up?
+//   GET  /v1/admin/database     connect once now: did it work, and if not, why
 //   GET  /v1/admin/overview     frameworks, storage and recent jobs
 //   POST /v1/admin/index        start a job (a link, or {framework} to refresh)
 //   GET  /v1/admin/jobs/{id}    one job's progress, polled while it runs
@@ -121,7 +122,16 @@ tokenForm.addEventListener("submit", async (event) => {
     await refresh();
     showLibrary(true);
     $("#token").value = "";
+    checkDatabase();
   } catch (error) {
+    if (error.status && error.status !== 401) {
+      // Signed in, but the library couldn't load (the database is down, say).
+      showLibrary(true);
+      $("#token").value = "";
+      showLibraryError(sentence(error.message));
+      checkDatabase();
+      return;
+    }
     sessionStorage.removeItem(TOKEN_KEY);
     $("#unlock-error").textContent =
       error.status === 401 ? "That token isn't right." : error.message;
@@ -143,6 +153,58 @@ lockButton.addEventListener("click", async () => {
 function signInExpired() {
   sessionStorage.removeItem(TOKEN_KEY);
   showSignIn("Your sign-in has ended. Sign in again.");
+}
+
+// Database ---------------------------------------------------------------------------
+
+function renderDatabase(check) {
+  const panel = $("#db-status");
+  panel.replaceChildren();
+  panel.hidden = false;
+  const where = [
+    check.host && `host ${check.host}${check.port ? `:${check.port}` : ""}`,
+    check.user && `user ${check.user}`,
+    check.database && `database ${check.database}`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  if (check.ok) {
+    panel.append(
+      el(
+        "p",
+        { class: "db-head ok" },
+        el("strong", { text: "Database: connected." }),
+        ` ${where}${check.server_version ? `, Postgres ${check.server_version}` : ""}, ${check.elapsed_ms} ms.`,
+      ),
+    );
+    return;
+  }
+  panel.append(
+    el("p", { class: "db-head bad" }, el("strong", { text: "Database: not connected." }), ` ${check.summary}`),
+  );
+  if (check.fix) panel.append(el("p", { text: check.fix }));
+  if (where) {
+    const addresses = check.addresses?.length
+      ? ` It tried ${check.addresses.join(", ")}${check.ipv4_only ? " (IPv4 only)" : ""}.`
+      : "";
+    panel.append(el("p", { class: "db-meta", text: `Tried ${where}.${addresses}` }));
+  }
+  if (check.error) panel.append(el("code", { text: check.error }));
+}
+
+async function checkDatabase() {
+  try {
+    renderDatabase(await api("/v1/admin/database"));
+  } catch (error) {
+    if (error.status === 401) return;
+    renderDatabase({ ok: false, summary: sentence(error.message), addresses: [] });
+  }
+}
+
+function showLibraryError(message) {
+  const note = $("#library-error");
+  note.textContent = message || "";
+  note.hidden = !message;
 }
 
 // Overview ---------------------------------------------------------------------------
@@ -311,6 +373,7 @@ function jobSummary(job) {
 
 async function refresh() {
   overview = await api("/v1/admin/overview");
+  showLibraryError("");
   renderOverview();
 }
 
@@ -734,8 +797,16 @@ async function startPage() {
     try {
       await refresh();
       showLibrary(true);
+      checkDatabase();
       return;
-    } catch {
+    } catch (error) {
+      if (error.status && error.status !== 401) {
+        // Signed in, but the library couldn't load (the database is down, say).
+        showLibrary(true);
+        showLibraryError(sentence(error.message));
+        checkDatabase();
+        return;
+      }
       sessionStorage.removeItem(TOKEN_KEY);
     }
   }

@@ -12,19 +12,32 @@ from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from citewise.db.addresses import ipv4_only, with_ipv4_addresses
+from citewise.db import health
+from citewise.db.addresses import prepare_conninfo
+from citewise.db.connection import with_connect_timeout
+
+# How long a request waits for a free connection before giving up. Short, so a
+# database that is down gives a clear error quickly rather than a long spinner.
+POOL_WAIT_SECONDS = 10.0
 
 
-class _IPv4Connection(psycopg.Connection):
-    """Resolves the host to its IPv4 addresses on every new connection.
+class _Connection(psycopg.Connection):
+    """Applies the address and timeout rules on every new connection, and reports
+    each success or failure to ``citewise.db.health``.
 
     Done per connection rather than once when the pool opens, so a warm server
     instance follows the database's addresses if they change.
     """
 
     @classmethod
-    def connect(cls, conninfo: str = "", **kwargs: Any) -> "_IPv4Connection":
-        return super().connect(with_ipv4_addresses(conninfo), **kwargs)
+    def connect(cls, conninfo: str = "", **kwargs: Any) -> "_Connection":
+        try:
+            conn = super().connect(with_connect_timeout(prepare_conninfo(conninfo)), **kwargs)
+        except psycopg.Error as error:
+            health.note_failure(error)
+            raise
+        health.note_success()
+        return conn
 
 
 def open_pool(database_url: str, *, max_size: int = 5) -> ConnectionPool:
@@ -41,6 +54,7 @@ def open_pool(database_url: str, *, max_size: int = 5) -> ConnectionPool:
         max_size=max_size,
         kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
         configure=register_vector,
-        connection_class=_IPv4Connection if ipv4_only() else psycopg.Connection,
+        connection_class=_Connection,
+        timeout=POOL_WAIT_SECONDS,
         open=True,
     )
