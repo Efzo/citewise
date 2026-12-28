@@ -251,7 +251,7 @@ class FrameworkRegistry(Mapping[str, Framework]):
         self._built_in = dict(built_in)
         self._all = dict(built_in)
         self._loader: Callable[[], Iterable[Framework]] | None = None
-        self._loaded_at = 0.0
+        self._loaded_at: float | None = None  # None: never loaded
         self._lock = threading.Lock()
 
     def __getitem__(self, key: str) -> Framework:
@@ -286,9 +286,20 @@ class FrameworkRegistry(Mapping[str, Framework]):
         The loader returns (frameworks added from a link, keys of removed built-ins).
         """
         self._loader = loader
-        self._loaded_at = 0.0
+        self._loaded_at: float | None = None  # None: never loaded
         if loader is None:
             self._all = dict(self._built_in)
+
+    def _fresh(self, max_age_seconds: float) -> bool:
+        # A process that has never loaded always loads. Comparing with 0.0 instead
+        # skipped the first load on a server whose clock started under a minute ago,
+        # which is every fresh serverless instance.
+        loaded_at = self._loaded_at
+        return (
+            bool(max_age_seconds)
+            and loaded_at is not None
+            and time.monotonic() - loaded_at < max_age_seconds
+        )
 
     def refresh(self, max_age_seconds: float = 0.0) -> bool:
         """Reload added frameworks if the last load is older than ``max_age_seconds``.
@@ -299,10 +310,10 @@ class FrameworkRegistry(Mapping[str, Framework]):
         loader = self._loader
         if loader is None:
             return False
-        if max_age_seconds and time.monotonic() - self._loaded_at < max_age_seconds:
+        if self._fresh(max_age_seconds):
             return True
         with self._lock:
-            if max_age_seconds and time.monotonic() - self._loaded_at < max_age_seconds:
+            if self._fresh(max_age_seconds):
                 return True
             try:
                 frameworks, removed = loader()
