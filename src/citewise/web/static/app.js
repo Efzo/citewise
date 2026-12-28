@@ -1,6 +1,6 @@
 // Citewise question page. Plain JavaScript, no build step, no third-party code.
-// Talks only to this origin: GET /v1/frameworks for the picker, POST /v1/ask to ask, and
-// GET /v1/ask/{id} to follow a held answer.
+// Talks only to this origin: GET /v1/frameworks for the picker, POST /v1/ask to ask,
+// GET /v1/ask/{id} to follow a held answer, and one POST /v1/usage/view per page load.
 // Everything from the server is escaped before it reaches the page.
 
 "use strict";
@@ -764,4 +764,12 @@ if (runFromUrl && /^[A-Za-z0-9_-]{1,64}$/.test(runFromUrl)) {
       renderResult(result, "");
     })
     .catch(() => renderError("Couldn't reach Citewise.", "Check your connection and try again."));
+}
+
+// Count this page load for the admin usage page. The beacon carries nothing: no cookie
+// is set and nothing about the visitor is stored.
+try {
+  navigator.sendBeacon?.("/v1/usage/view");
+} catch {
+  // Counting is optional; the page works the same without it.
 }

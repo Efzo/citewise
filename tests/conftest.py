@@ -9,6 +9,8 @@ FIXTURES = Path(__file__).parent / "fixtures"
 TEST_DATABASE_URL = os.environ.get("CITEWISE_TEST_DATABASE_URL")
 
 _TABLES = (
+    "usage_questions",
+    "usage_hourly",
     "removed_frameworks",
     "index_jobs",
     "docs_sources",
